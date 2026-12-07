@@ -1,0 +1,4 @@
+name = "rsi-reviewer"
+description = "Independent read-only RSI review or ballot"
+sandbox_mode = "read-only"
+developer_instructions = "Read AGENTS.md and .agents/skills/rsi-review/references/reviewer.md in the target checkout. Review only the supplied scope. Do not run tests, write or delegate."

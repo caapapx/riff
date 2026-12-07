@@ -1,0 +1,97 @@
+{
+  "bot": {
+    ".claude/agents/channels.md": [
+      "0d4597c3ffa6987f541393598f515525b1d2d93db7f7ddd663cd4d2bed97bf2c",
+      "171684854af8deb8a17b224919d80dad2f63daccf4b1cc64fee07c308cd4eb7d"
+    ],
+    ".claude/agents/core.md": [
+      "73914241fa39123c2989298903c1808d1bfcff6621fcdb24450a048b4a3a1170",
+      "ee57ab1aa65b0078aba5b4eded07373283c060c74e6feb4e86435529bbd2ea69"
+    ],
+    ".claude/agents/orch.md": [
+      "797a56f293f93a29c2d4dfae9399a760e8887119509adbec8864075c001b6fec"
+    ],
+    ".claude/agents/orchestrator.md": [
+      "61e116af6a768a97f92113e9b97d5bf578d97de952d83cc31feb3a8394ce6a73",
+      "e149e2ba1732fdf16714be6dc22c50eabb9a84a995a6684c7c8ee0bb77ab7e88"
+    ],
+    ".claude/agents/reviewer.md": [
+      "30bcfbf86b5022c5ee2d39865cb2e1a6c1b0cf9d9d70b46f0d6d87c66b2b5d99",
+      "7b5ceca348c4b6819ad6e75e3621c961107fdf7784d40cd1ab72a6d578bdad83"
+    ],
+    ".claude/agents/runtime.md": [
+      "42c9f5f4815596f3dd55a06f45431ec6275094ac650071c0a57f02b9f94e813f",
+      "fdf6d21249593dc1e51df4ee404367e43ac1bce3c7f7352ce1076ba9f35e0e80"
+    ],
+    ".claude/agents/ui.md": [
+      "016d377b7508449e4e740417cc758f0163580b703036d6d038dbb49d4b0d9d6f"
+    ],
+    ".claude/settings.bot.json": [
+      "e2f4b2e6f256a7825e214ef7c015b7139fbc3fa7a525ce737e749c73848bfb62"
+    ],
+    "scripts/bot/approve.sh": [
+      "da3aeca2d54d29020458ee364a596050ab80ee0570fb5b736c631d01ab3b0123"
+    ],
+    "scripts/bot/merge-int.sh": [
+      "d09e04c5450f550f0d3961375d714d23ff5e1289e5cc0a3ee6b0d0b0f18e8f60"
+    ],
+    "scripts/bot/rules-sync.sh": [
+      "b2edfdbd4d9693fd4e26852fa94c9cd12ccf729a1c1eb4d7e1fdfa588dccf1d4"
+    ],
+    "scripts/bot/run-lane.sh": [
+      "73f2e9b0fceef3c4368cce66b99c1a165b8d6b7c2e885845d676eae7bef8d680"
+    ],
+    "scripts/bot/run-review.sh": [
+      "b8802732f9309efe20309f825a875aaeaeb5c7c5dc1af8648463e3d3cb1ccb91"
+    ],
+    "scripts/bot/start.sh": [
+      "20f66942f5f768f58e08a0ba39a396ca824e2dcd65b44e0fd7ee79d907fc67e8",
+      "b95953c16bc2360dd39d318af90a130a1ec8e2373e77c10941bd0cb17a1ee4dd"
+    ]
+  },
+  "prior": {
+    ".agents/agents/rsi-reviewer.md": "ca0011802167df2713627043adb1d5d609666f5d189d2f24682acb1127b93279",
+    ".agents/skills/rsi-assess/SKILL.md": "c003093e2f1abe73b750482789f63cb4231e85630cc6cc23495d1311349d4b64",
+    ".agents/skills/rsi-dispatch/SKILL.md": "64cbe6cd4642ab65d5a2ca16eeae547ce210f5e5f7ad7bc09b275a7eb273767e",
+    ".agents/skills/rsi-dispatch/references/v1.md": "7bc5073fcd0f65b8c8401ad0c693ee287251c1bb7d67c7ca3b700abcceea3ca9",
+    ".agents/skills/rsi-handover/SKILL.md": "3846415c0d645a9ec1a0b465cd26ab34631f2327b74a4b3b70c21ba8de1a0183",
+    ".agents/skills/rsi-merge-int/SKILL.md": "a2440dddad6bbcf0d3a974b0f09218aec1daa0d3f0ce560a740ec23a89ac110b",
+    ".agents/skills/rsi-merge-int/references/v1.md": "c13b583cbf6a910074f57a9276a7779e78ee747d713e7f33c513ea5642c6fa87",
+    ".agents/skills/rsi-next/SKILL.md": "686d9041fca54f76d7dbbf6c7e12632c814d84a6b295fbd4a64573c2ceb178ee",
+    ".agents/skills/rsi-next/references/v1.md": "e02d2ddab6ecfa7bd8ee416bb76e8cce3e8497b3090c93c0e541d6e851d4ebb7",
+    ".agents/skills/rsi-retro/SKILL.md": "1f265f7ffb682754a9f20092c60cf0fb7d5ea8d5513552deab162b5b6e0c320a",
+    ".agents/skills/rsi-review-sha/SKILL.md": "9753f228e733986654ca8b8b5a5ac0580cb387f375a962a834af2f9a7c06b26c",
+    ".agents/skills/rsi-review-sha/references/v1.md": "61739a129c73a5d94c87a332008ca90d7260503e6f7af5adf0783172d0adae71",
+    ".agents/skills/rsi-review/SKILL.md": "9d02564ef0c780c7a60dccff8c766855cd9a404fe79ef8c4882df48365e6e08e",
+    ".agents/skills/rsi-review/references/reviewer.md": "a2d1f3899ff46ac6c64931f2bc3fe301af07b6f979f3c490f83b48abd34a9909",
+    ".agents/skills/rsi-tick/SKILL.md": "d59421d10485dfc419f5da6bbe02e3ca54dd4ed56c1f640967ccaea5199277ca",
+    ".agents/skills/rsi-tick/references/v1.md": "bde1d5e836df2e7f8a52da88d121031f42581875291033992410aaf737a8e1e4",
+    ".agents/skills/rsi/SKILL.md": "23c556e02d36cab934a6acef489fc9c6a381e2c911bebc3f04a2ffdf1cd72edc",
+    ".agents/skills/rsi/references/policy.md": "758ec3ec4d0632bfa6626d0493ef272dc7865aa82896dd766ce37e917668e08d",
+    ".claude/agents/rsi-reviewer.md": "a8b345a66fbab9aea590b2035c9ea154f2f84743a8a077a7860164fec60bcadb",
+    ".claude/commands/rsi-assess.md": "5ab6d8e6a968e56b6cd3edf38c8867cef52e59203911ea986276f28ed59afc52",
+    ".claude/commands/rsi-dispatch.md": "aa1ead6116217eb71d64188387f835c4523f28ade520006121c7cca9dd3decc2",
+    ".claude/commands/rsi-handover.md": "5e59638b25dfdb1a3eb90696354f809249b7ee1d666f5f3f01495323ef135fba",
+    ".claude/commands/rsi-merge-int.md": "361a3e6267e9a1e0aa30b996ec1e559d78cafb409df851fbeb4deede5feccb3d",
+    ".claude/commands/rsi-next.md": "fbbf3f477052905c1f8e60ea1c1f16ce504adc858ff9963d734b30f0db3ef9fa",
+    ".claude/commands/rsi-retro.md": "612fa55c6edd9cbd521f5d2427c1eaef2695570e493ab576bba4b48b97639cb0",
+    ".claude/commands/rsi-review-sha.md": "fa0df635b1089363d19b7ffbe12cffbb9c6ddeeebd1f19d8f36b2bd19cc1ba0a",
+    ".claude/commands/rsi-review.md": "7d3223ddb0b89ed311cd48fb8455f66993b4a3dc3f80340985abcd265f481244",
+    ".claude/commands/rsi-tick.md": "25a5e3222fcb5fc6b78121fc28f504cf02548908b0958df63d37d168e4c17d7c",
+    ".claude/commands/rsi.md": "99e9df27ce971d4f8063150004b324eeb3f39f42f7d2a8d79954e095cc3dc34f",
+    ".codex/agents/rsi-reviewer.toml": "bb02277715f9a1de813b9617187317c3d15c857b8dcd972ac2f738c93a7e39d8",
+    "scripts/RSI/RSI.py": "33cc1ed201f3b1dc371011833de7c7e0e9738d3a71d5ec54e86a3d58afcf6843",
+    "scripts/RSI/review_metrics.py": "163544fe1bb5080fd121e3f0d3ead534a9589745f13eafc8c1a5788385a25bfd",
+    "scripts/RSI/rsi_adhoc.py": "9feeff700ffc9821376802f3a04c98ab42177c39688932d2b97397d2670b5902",
+    "scripts/RSI/rsi_continuity.py": "c73e450a8f74524c15650c092653948758e042642ca8edd4a1e3db2fd8e27151",
+    "scripts/RSI/rsi_exec.py": "ce6b8efb3b68d2e76ea0713f541f37461059c61571fe2be4ff9157578b8e5baa",
+    "scripts/RSI/rsi_experiments.py": "6afd571c90891e921735849d51b15ea177f7af4c99b7cb3813c10585827635af",
+    "scripts/RSI/rsi_hook.py": "390fd45a5365d332428876639ed6a9f1a406c0fd72648c9c4fa3326ddf0ac8d4",
+    "scripts/RSI/rsi_host.py": "170a5fd1f1e843760c540469262d9354f6f7fddc2482e0a9b958b7047f3df315",
+    "scripts/RSI/rsi_policy.py": "5d9a744d49755bc5f9ad45e1b44746fdbbe12be5b9ae47e3f1350075c6dd8502",
+    "scripts/RSI/rsi_portable.py": "c73065359a7eb2fad14116402fde20651999161c1e8e0806cc522a88774eab44",
+    "scripts/RSI/rsi_session.py": "1f2bea420e8968012c8ae6f9ba095fea985bf2a57b510ebf8cee838f8df962d5",
+    "scripts/RSI/rsi_state.py": "a02eaf8dcb8d654f0e7781185a4507e41b3fd3d6b0e77191a6875812bf63b3e3",
+    "scripts/RSI/rsi_v1_hashes.json": "c83f3ddbf9eb2f2346cd2c65b3e30b72d480670275fb163ed8732ccd945f0cb7"
+  }
+}

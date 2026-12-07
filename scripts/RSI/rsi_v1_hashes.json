@@ -1,0 +1,130 @@
+{
+  "retired": {
+    ".agents/agents/bot-review.md": [
+      "e84f4c892331315039830bea626ef7255fc16f825a0fd58a71a21664be936cf0",
+      "fcf5e4aaf7fc00185ca0f0e759eb039217d7de983e2b44e5034973c56c8a28a9"
+    ],
+    ".agents/skills/bot-dispatch/SKILL.md": [
+      "a864db2a484b1e0424a554f6ce132f0f5018af5cdb341354be0798dabdaf3ae6"
+    ],
+    ".agents/skills/bot-handover/SKILL.md": [
+      "1339c5237741e4c1643453c289a5b26c93c1983a7794614edb0e9e2740596b0e"
+    ],
+    ".agents/skills/bot-merge-int/SKILL.md": [
+      "f3c98438fc54c05843c2b757f80c4fb31121a092987674505f9e8ab8f787a769"
+    ],
+    ".agents/skills/bot-next/SKILL.md": [
+      "361e5b8d90f786034d6f78f825670fc00eda48693a4d79e9786edcc902a3e2ce"
+    ],
+    ".agents/skills/bot-retro/SKILL.md": [
+      "010904f4a01f7d1d253f05084ef06a1495e98fbf55da7ebb3a64e976a5c1e031"
+    ],
+    ".agents/skills/bot-review-sha/SKILL.md": [
+      "d05336f7369f4deb8df8e1bdde5bf7878f9861aded874cb83a6357a38f311a7f"
+    ],
+    ".agents/skills/bot-review/SKILL.md": [
+      "572d59bb74ee06ee2076443c72a5c644e59bfd6693eebb455debdcae201b8aab"
+    ],
+    ".agents/skills/bot-tick/SKILL.md": [
+      "d37407ec6f5e78011342bb518a8895b808ed7d2936dc7b5c607c758ade4eaa6a"
+    ],
+    ".agents/skills/superagent/SKILL.md": [
+      "4f7c0a6294762992ea262259bbd9fa0cbf13e3532b8238d5bfc9bf336d5b968d",
+      "b9c9be13184302018d3d0199694ba6a0d7c7d71387deeebd36da99f23d6d8886"
+    ],
+    ".claude/agents/bot-review.md": [
+      "5c2afae5b012162e87dec44e841d3bf2bbd7eff43cd3c7d4093bca0a177be49b",
+      "f6feeeefa249fae90483ea2fc2ac099400c55ffdc430b0564c95df1416fd2c56"
+    ],
+    ".claude/commands/bot/dispatch.md": [
+      "20b0a14ad8b019044f36bc13b9ab0742a8e5ebf498dc0e202d3895f5a675c39f",
+      "32b2db9cdf95be646b6c991cbe662d40d6350cdce504f0f0bcfebb237d8efc4d"
+    ],
+    ".claude/commands/bot/handover.md": [
+      "5b9591ff6d656e8b091e1d664e63c3dc5542969d10abdd7f6cb73f3f2c8afd14",
+      "e057d0c8b02ac92ef2f8d586dab623a7d10323380b802e81bbf2e82a206dfb4a"
+    ],
+    ".claude/commands/bot/merge-int.md": [
+      "1d1df3d2af3a92f2596c2173de42a0d88b26436c7bd209d23f637a255f6e5a3d",
+      "99f4570eb9f695eb11fccff1d6b6a24be2f768b0a7021a8dddd01a48c837bda4"
+    ],
+    ".claude/commands/bot/next.md": [
+      "55e119fa079a827ce2acf5116f11bbad24d50776167ae68d591869956e86c620",
+      "b47ecbb3d3eb556d129a5bc67d8b7a88c5b9c5c0c8efc7182f8897a839827939"
+    ],
+    ".claude/commands/bot/retro.md": [
+      "0a23ea785d6f2c4979388fed073934af937a6b88ea4eec97edacf38d9b7d606e",
+      "7bd5ee727cb59afe94d7020cf10a9501d24d222f6b28c066431dcbdfbbd0f3f8"
+    ],
+    ".claude/commands/bot/review-sha.md": [
+      "27527b6d6bc9dc2a8c3cd85b5f21c31994bb5e9223a40b7be4f2ea68b64bf893",
+      "b9a429b98adab6cfa24711c553275a18bc3f829db8043cbfe97502ee8617cf06"
+    ],
+    ".claude/commands/bot/review.md": [
+      "cc2d5504ba3a0c1b1ddbfee34aa4daee38a2296055f878e074f5a2be2674aaeb",
+      "fcbcb207f835ba7098667e7e61795832aaa432f4691edec3a618ffb84ba82b64"
+    ],
+    ".claude/commands/bot/superagent.md": [
+      "3406d8b18bd83e9221c4c4ec411f498aa794e732c1c4e5666a2824eb9087d940",
+      "896f1de7d7a46d6faaac0a2c9c7f03a80f667487645ec248c281bd50b31a4ade"
+    ],
+    ".claude/commands/bot/tick.md": [
+      "266b0e9184b65806a3669d6fc82f15649397758a12111acfc9a12d4b540ed928",
+      "2e120b2448d6722d844c85087a1d82c0a225eb349928d001fb129a52ef1d968f"
+    ],
+    ".claude/commands/subtask.md": [
+      "f02d90b5027fa2f121d6a8b4f96cc806a838559a04747f6e6b531958d5bd50c1"
+    ],
+    "scripts/bot/superagent.py": [
+      "4fcee06c89f5578802295b291a45c86d124319d8740f8adbf33ac98fd3da9d9a",
+      "a7f48aae24857f6cd1a002df766b6e1443e0a1e7d64e9fe43498e2e066c8397a"
+    ],
+    "scripts/bot/superagent_adhoc.py": [
+      "ea1044f8c0d074f7fec764ae12cd989f6b823ff84b66e5f94751fa5f63723ab0",
+      "f858ca25d56632e60ca8dd0b7992693f0a2d7f30b410fc93bec8499f41176d91"
+    ],
+    "scripts/bot/superagent_continuity.py": [
+      "3edefdb9db2129dac49df659f8ab3269bb410367a9f4093d49fe89c394bb9164",
+      "6fd6a3018939593e5f14aa1ffb47ffc3991a5499784086465fab502bae28b483"
+    ],
+    "scripts/bot/superagent_exec.py": [
+      "a907d3b21b07b29a2cb6b7bd0745f1e2752d0f8eca9766cf5e09c11504ef2018",
+      "fa10992df812f07ce1ec11761663b264006e0ce65d03f5335de8f0e84b0d7f7f"
+    ],
+    "scripts/bot/superagent_hook.py": [
+      "1ac22409ce922887ab0a337b1755f76c5a8b90d17a6548c3a0b09f74a4a35458",
+      "e4e0d8b6c9852343a10085394478a0316f4da5a7b47d7d053cb68b92c1a44fc0"
+    ],
+    "scripts/bot/superagent_host.py": [
+      "a06a1962d4b60f3cc6dba95973e6aaf4b12326239a03e047d3c055182e6f7e1d",
+      "b1ab6a35e52db3abeb59c400c3bcb0830be00b2f62c45a34f66cdd1870903fff"
+    ],
+    "scripts/bot/superagent_portable.py": [
+      "48db50be3cccaf4fe9cb29e2e2348fbc11a9fa7a0d74072ee3da2b3c2ef91638",
+      "54801df1dd22c4aad30158a12f48310045ceb5bbd50321a0152f62afb9f9ef9a"
+    ],
+    "scripts/bot/superagent_state.py": [
+      "1eae7bd7d17df9621c3a8050013261ece6a8e10c427cf48e1bca4d6b0a8fdc13",
+      "5d4bee2209d6b9e9c6d3effc8628a0eefa1be493f8955f196534d01654508775"
+    ]
+  },
+  "upgradable": {
+    ".agents/skills/rsi/SKILL.md": [
+      "430a21ff6cf08e8c70545a9f0775c1e3a62122a4833756d5ccb1eb900ffdf1a3"
+    ],
+    "scripts/RSI/RSI.py": [
+      "06544c5ca6db05911de60571f24444c3721124d6d005b67f5eb38c66d73fb692"
+    ],
+    "scripts/RSI/rsi_hook.py": [
+      "e514bcebccb33240874ef591db43c0f863257c1b7a132079e7bc99fe52f79809"
+    ],
+    "scripts/RSI/rsi_portable.py": [
+      "02136aa515224a72aa42af341c80dbb31b6fb130c81a40780be033622e790bf1",
+      "3e3f279b193cbe14217b2c40fc2cd552d72f0d643b1cff3325c1656d6b7a16f5"
+    ],
+    "scripts/RSI/rsi_v1_hashes.json": [
+      "e27a2711a01f37bd3b88051addbb591ac3b3bcb7cc66042e31e8f6900e2195c7",
+      "1cc264ccee5fd3931fa1cc7bf9c6bfcd26b23c9f9fba1990967b2d603f1b573b"
+    ]
+  }
+}

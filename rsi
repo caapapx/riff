@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'scripts/RSI'))
+
+from rsi_bundle import LOCK, install, lock, package, project_root
+from rsi_legacy import preview
+from rsi_session import cli, run_session
+
+
+def run(args):
+    if args.command == 'lock':
+        return lock()
+    if args.command == 'install':
+        return install(args.target, args.apply, args.migrate_legacy)
+    if args.command == 'package':
+        return package(args.host, args.output)
+    if args.command == 'review-metrics':
+        from review_metrics import summarize
+
+        return summarize(json.loads(Path(args.gold).read_text()), json.loads(Path(args.results).read_text()))
+    if args.command == 'session' and args.session_command == 'version':
+        return run_session(args)
+    root = project_root(args.root)
+    pin = root / LOCK
+    pin_bytes = pin.read_bytes() if pin.is_file() else None
+    if pin_bytes is not None and json.loads(pin_bytes) != lock():
+        raise ValueError('RSI release does not match project lock')
+    args.root = str(root)
+    if args.command == 'delivery':
+        sys.path.insert(0, str(Path(__file__).resolve().parent / 'runtime'))
+        if args.delivery_command == 'status':
+            from delivery import DeliveryStore
+
+            return DeliveryStore(args.db).status(args.run)
+        from preflight import execute
+
+        return execute(args, pin, pin_bytes)
+    if args.command == 'legacy':
+        return preview(root, args.source)
+    return run_session(args)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog='rsi')
+    parser.add_argument('--root', default='.')
+    sub = parser.add_subparsers(dest='command', required=True)
+    cli(sub)
+    sub.add_parser('lock', help='print the release lock manifest as JSON')
+    delivery = sub.add_parser('delivery', help='inspect or validate isolated delivery readiness')
+    delivery_commands = delivery.add_subparsers(dest='delivery_command', required=True)
+    status = delivery_commands.add_parser('status')
+    status.add_argument('--db', type=Path, required=True)
+    status.add_argument('--run', required=True)
+    for action in ('preflight', 'watch'):
+        command = delivery_commands.add_parser(action)
+        command.add_argument('--db', type=Path, required=True)
+        command.add_argument('--contract', type=Path, required=True)
+        command.add_argument('--observations', type=Path, required=True)
+        command.add_argument('--candidate', required=True)
+        command.add_argument('--artifact-sha256', required=True)
+        if action == 'watch':
+            command.add_argument('--watch-seconds', type=int, required=True)
+            command.add_argument('--interval-ms', type=int, default=500)
+        else:
+            command.add_argument('--legacy-contract-sha256', help='verified original contract digest for one-time legacy binding')
+    installer = sub.add_parser('install', help='install project entry points and lock')
+    installer.add_argument('--target', required=True)
+    installer.add_argument('--apply', action='store_true')
+    installer.add_argument('--migrate-legacy', action='store_true', help='archive known legacy entry points')
+    artifact = sub.add_parser('package', help='build a local harness plugin directory')
+    artifact.add_argument('--host', choices=('claude', 'codex'), required=True)
+    artifact.add_argument('--output', required=True)
+    legacy = sub.add_parser('legacy', help='read legacy records without reviving execution')
+    legacy.add_argument('action', choices=('preview',))
+    legacy.add_argument('--source')
+    metrics = sub.add_parser('review-metrics', help='summarize a frozen review batch')
+    metrics.add_argument('gold')
+    metrics.add_argument('results')
+    args = parser.parse_args()
+    try:
+        if args.command == 'session':
+            formal = args.session_command in ('experiment', 'export') and (project_root(args.root) / '.rsi/eval.json').exists()
+            if os.environ.get('RSI_ENGINE') == 'typescript' or formal or args.session_command in ('eval', 'weigh'):
+                runtime = Path(__file__).resolve().parent / 'runtime/session.mts'
+                env = {**os.environ, 'RSI_VERIFIER_PYTHON': sys.executable}
+                return subprocess.run(['node', str(runtime), *sys.argv[1:]], env=env, check=False).returncode
+        result = run(args)
+    except (ValueError, OSError, TypeError, RecursionError, sqlite3.Error, subprocess.CalledProcessError) as exc:
+        error = json.dumps({'ok': False, 'error': str(exc)}, ensure_ascii=False)
+        if args.command == 'delivery' and args.delivery_command in ('preflight', 'watch'):
+            print(error, file=sys.stderr)
+        else:
+            print(error)
+        return 2
+    if result is not None:
+        print(json.dumps(result if args.command == 'lock' else {'ok': True, **result}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
