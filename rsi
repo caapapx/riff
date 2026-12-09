@@ -84,6 +84,25 @@ def main():
     metrics = sub.add_parser('review-metrics', help='summarize a frozen review batch')
     metrics.add_argument('gold')
     metrics.add_argument('results')
+    sub.add_parser('watch', help='out-of-band CLI TUI observability for agent sessions')
+    sub.add_parser('audit', help='inspect prompts, skills, and harness code for un-hobbling anti-patterns')
+    sub.add_parser('blackboard', help='read or write the shared SQLite coordination blackboard')
+    argv = sys.argv[1:]
+    passthrough_cmds = {'watch': 'runtime/watch.mts', 'audit': 'runtime/audit.mts', 'blackboard': 'runtime/blackboard.mts'}
+    pass_target = None
+    pass_argv = None
+    if argv and argv[0] in passthrough_cmds:
+        pass_target = passthrough_cmds[argv[0]]
+        pass_argv = argv[1:]
+    elif len(argv) >= 3 and argv[0] == '--root' and argv[2] in passthrough_cmds:
+        pass_target = passthrough_cmds[argv[2]]
+        pass_argv = ['--root', argv[1], *argv[3:]]
+    elif len(argv) >= 2 and argv[0].startswith('--root=') and argv[1] in passthrough_cmds:
+        pass_target = passthrough_cmds[argv[1]]
+        pass_argv = [argv[0], *argv[2:]]
+    if pass_target is not None and pass_argv is not None:
+        entry = Path(__file__).resolve().parent / pass_target
+        return subprocess.run(['node', str(entry), *pass_argv], check=False).returncode
     args = parser.parse_args()
     try:
         if args.command == 'session':
