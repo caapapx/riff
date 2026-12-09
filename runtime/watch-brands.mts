@@ -434,6 +434,7 @@ export function resolveModelBrand(model: string): BrandSpec {
   const parts = raw.split('/')
   const provider = parts.length > 1 ? parts[0] : ''
   const name = parts.length > 1 ? parts.slice(1).join('/') : raw
+  const leafName = parts[parts.length - 1]
 
   if (provider === 'codex' || /\bcodex\b/.test(name)) return MODEL_BRANDS.codex
   if (provider === 'anthropic') return MODEL_BRANDS.claude
@@ -442,7 +443,7 @@ export function resolveModelBrand(model: string): BrandSpec {
   if (provider === 'spark') return MODEL_BRANDS.spark
 
   for (const [pattern, key] of MODEL_NAME_RULES) {
-    if (pattern.test(name)) return MODEL_BRANDS[key]
+    if (pattern.test(name) || (leafName !== name && pattern.test(leafName))) return MODEL_BRANDS[key]
   }
 
   if (provider === 'ollama') return MODEL_BRANDS.ollama

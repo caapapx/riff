@@ -2,8 +2,8 @@ import { spawn } from 'node:child_process'
 import type { AiAssessment, AiTriggerReason, ObserverDigest, WatchEngine } from './watch-model.mts'
 
 export const DEFAULT_AI_BASE_URL = 'http://127.0.0.1:3425/v1'
-export const DEFAULT_FAST_MODEL = 'auto/hy4-flash'
-export const DEFAULT_DEEP_MODEL = 'codex/gpt-6.2-astra'
+export const DEFAULT_FAST_MODEL = 'qwen4-local/local/Qwen4-35B-A3B-6bit'
+export const DEFAULT_DEEP_MODEL = 'qwen4-local/local/Qwen4-35B-A3B-6bit'
 
 export type GatewayProbeResult = {
   reachable: boolean
@@ -52,7 +52,8 @@ function buildPrompt(digest: ObserverDigest, reason: AiTriggerReason, lang: 'zh'
 }
 
 export function parseAiJudgeResponse(raw: string, backend: string, model: string, reason: AiTriggerReason, latencyMs: number): AiAssessment {
-  const stripped = raw
+  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, '')
+  const stripped = withoutThink
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')

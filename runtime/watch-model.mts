@@ -15,6 +15,7 @@ export type ToolCategory =
   | 'handoff'
   | 'git_commit'
   | 'sleep_poll'
+  | 'coord_poll'
   | 'other'
 
 export type GateStage = 'pre_code' | 'pre_claim' | 'pre_commit'
@@ -188,7 +189,14 @@ export type GateCheck = {
 }
 
 export type AntiPatternAlert = {
-  code: 'sleep_polling' | 'heavy_reviewer_blind_read' | 'missing_ledger' | 'dirty_tree_unsplit' | 'context_bloat'
+  code:
+    | 'sleep_polling'
+    | 'coord_status_polling'
+    | 'heavy_reviewer_blind_read'
+    | 'missing_ledger'
+    | 'dirty_tree_unsplit'
+    | 'context_bloat'
+    | 'compaction_amnesia_risk'
   severity: 'warn' | 'crit'
   message: string
   count: number
@@ -259,7 +267,11 @@ export type ObserverDigest = {
   activeReviewers: number
   activeReviewerDetail: ReviewerDetail | null
   sleepPollCalls: number
+  coordPollCalls: number
   estimatedSleepWastedTokens: number
+  startContextTokens: number
+  peakContextTokens: number
+  compactionCount: number
   latestContextTokens: number
   totalTokensUsed: number
   tokenBreakdown: TokenBreakdown
@@ -309,7 +321,11 @@ export type WatchSnapshot = {
   rsiCliCalls: number
   commits: number
   sleepPollCalls: number
+  coordPollCalls: number
   estimatedSleepWastedTokens: number
+  startContextTokens: number
+  peakContextTokens: number
+  compactionCount: number
   latestContextTokens: number
   totalTokensUsed: number
   tokenBreakdown: TokenBreakdown
@@ -464,8 +480,12 @@ export class WatchEngine {
   #handoffCalls = 0
   #commits = 0
   #sleepPollCalls = 0
+  #coordPollCalls = 0
   #estimatedSleepWastedTokens = 0
 
+  #startContextTokens = 0
+  #peakContextTokens = 0
+  #compactionCount = 0
   #latestContextTokens = 0
   #totalTokensUsed = 0
   #inputUncached = 0
@@ -647,6 +667,17 @@ export class WatchEngine {
       case 'context.tokens': {
         if (event.agentId && event.agentId !== 'main') break
         if (event.tokens > 0) {
+          if (this.#startContextTokens === 0) this.#startContextTokens = event.tokens
+          if (event.tokens > this.#peakContextTokens) this.#peakContextTokens = event.tokens
+          if (this.#latestContextTokens >= 180_000 && this.#latestContextTokens - event.tokens >= 100_000) {
+            this.#compactionCount += 1
+            this.#pushLog(
+              event.ts,
+              'ctx',
+              `上下文大幅压缩 (${Math.round(this.#latestContextTokens / 1000)}k → ${Math.round(event.tokens / 1000)}k)，注意核对黑板架构不变量`,
+              'warn',
+            )
+          }
           this.#latestContextTokens = event.tokens
           this.#lastVerifiedWorkTs = Math.max(this.#lastVerifiedWorkTs, event.ts)
         }
@@ -788,6 +819,11 @@ export class WatchEngine {
             this.#estimatedSleepWastedTokens += this.#latestContextTokens
             this.#pushPoint(event.ts, 'main', 'XX')
             this.#pushLog(event.ts, 'warn', `sleep 轮询等待 (${event.summary})`, 'crit')
+            break
+          }
+          case 'coord_poll': {
+            this.#coordPollCalls += 1
+            this.#pushPoint(event.ts, 'auditor', '<>')
             break
           }
           default: {
@@ -952,6 +988,22 @@ export class WatchEngine {
         severity: this.#latestContextTokens >= 320_000 ? 'crit' : 'warn',
         message: `上下文膨胀至 ${Math.round(this.#latestContextTokens / 1000)}k tokens（纯文本规则易衰减）`,
         count: this.#latestContextTokens,
+      })
+    }
+    if (this.#coordPollCalls >= 12) {
+      alerts.push({
+        code: 'coord_status_polling',
+        severity: this.#coordPollCalls >= 30 ? 'crit' : 'warn',
+        message: `Swarm/看板状态轮询 ${this.#coordPollCalls} 次（建议改用事件唤醒减少编排税）`,
+        count: this.#coordPollCalls,
+      })
+    }
+    if (this.#compactionCount >= 2) {
+      alerts.push({
+        code: 'compaction_amnesia_risk',
+        severity: this.#compactionCount >= 3 ? 'crit' : 'warn',
+        message: `上下文已大幅压缩 ${this.#compactionCount} 次（峰值 ${Math.round(this.#peakContextTokens / 1000)}k），高风险遗忘架构契约——请按 Slice 切会话并核对黑板不变量`,
+        count: this.#compactionCount,
       })
     }
     return alerts
@@ -1378,7 +1430,11 @@ export class WatchEngine {
       activeReviewers,
       activeReviewerDetail,
       sleepPollCalls: this.#sleepPollCalls,
+      coordPollCalls: this.#coordPollCalls,
       estimatedSleepWastedTokens: this.#estimatedSleepWastedTokens,
+      startContextTokens: this.#startContextTokens,
+      peakContextTokens: this.#peakContextTokens,
+      compactionCount: this.#compactionCount,
       latestContextTokens: this.#latestContextTokens,
       totalTokensUsed: this.#totalTokensUsed,
       tokenBreakdown: this.#tokenBreakdown(),
@@ -1423,7 +1479,7 @@ export class WatchEngine {
           : 100
         : clampPct(((passed + warned * 0.5) / applicable.length) * 100)
 
-    const govCalls = this.#rsiSkillCalls + this.#rsiCliCalls + this.#evalUltraCalls + this.#handoffCalls
+    const govCalls = this.#rsiSkillCalls + this.#rsiCliCalls + this.#evalUltraCalls + this.#handoffCalls + this.#coordPollCalls
     const governanceTaxPct = this.#toolCallsTotal === 0 ? 0 : clampPct((govCalls / this.#toolCallsTotal) * 100)
     const humanRescuePct = this.#humanPrompts === 0 ? 0 : clampPct((this.#humanRescuePrompts / this.#humanPrompts) * 100)
     const contextPressurePct = clampPct((this.#latestContextTokens / 400_000) * 100)
@@ -1531,7 +1587,11 @@ export class WatchEngine {
       rsiCliCalls: this.#rsiCliCalls,
       commits: this.#commits,
       sleepPollCalls: this.#sleepPollCalls,
+      coordPollCalls: this.#coordPollCalls,
       estimatedSleepWastedTokens: this.#estimatedSleepWastedTokens,
+      startContextTokens: this.#startContextTokens,
+      peakContextTokens: this.#peakContextTokens,
+      compactionCount: this.#compactionCount,
       latestContextTokens: this.#latestContextTokens,
       totalTokensUsed: this.#totalTokensUsed,
       tokenBreakdown: this.#tokenBreakdown(),

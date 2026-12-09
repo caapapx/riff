@@ -13,7 +13,9 @@ import {
   buildCacheFriendlyPrompt,
   detectOwnershipConflicts,
   evaluateDelegationNeed,
+  extractModelFamily,
   formatResourceSignal,
+  isBenignRestartProbe,
   validateVerifierVerdict,
 } from './orchestrator.mts'
 import type { TaskPacket } from './orchestrator.mts'
@@ -320,11 +322,238 @@ test('rsi CLI passthrough runs audit --json and blackboard summary cleanly', () 
       cwd: rsiRoot,
       encoding: 'utf8',
     })
-    const bbJson = JSON.parse(bbOut) as { ok: boolean; entryCount: number; openIssueCount: number }
+    const bbJson = JSON.parse(bbOut) as { ok: boolean; entryCount: number; openIssueCount: number; activeGrantCount: number; invariantCount: number }
     assert.equal(bbJson.ok, true)
     assert.equal(bbJson.entryCount, 0)
     assert.equal(bbJson.openIssueCount, 0)
+    assert.equal(bbJson.activeGrantCount, 0)
+    assert.equal(bbJson.invariantCount, 0)
   } finally {
     rmSync(tmpRepo, { recursive: true, force: true })
   }
+})
+
+test('SharedBlackboard bounded grants enforce hard forbiddenTargets and CLI roundtrip', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rsi-grants-'))
+  const rsiRoot = join(import.meta.dirname, '..')
+  try {
+    const dbPath = join(dir, '.git', 'rsi-blackboard.sqlite3')
+    const bb = new SharedBlackboard(dbPath)
+    const now = Date.parse('2026-12-09T12:00:00Z')
+    bb.postEntry({
+      topic: 'arch-invariants',
+      kind: 'invariant',
+      author: 'coordinator',
+      payload: { rule: '130 outcome notice must sync to web chat + chat channel' },
+    })
+    const grant = bb.issueGrant({
+      scope: 'apps/control-plane',
+      allowedActions: ['commit', 'push', 'deploy:staging'],
+      forbiddenTargets: ['deploy:prod', '.env'],
+      stopConditions: ['3 consecutive test failures'],
+      grantedBy: 'fixture-owner',
+      ttlMinutes: 60,
+      grantedAtIso: '2026-12-09T12:00:00Z',
+    })
+    assert.equal(grant.status, 'active')
+    assert.equal(bb.summary().invariantCount, 1)
+    assert.equal(bb.summary().activeGrantCount, 1)
+
+    // Allowed action inside scope succeeds
+    const okDeploy = bb.checkGrant({
+      action: 'deploy:staging',
+      target: 'apps/control-plane/app/notify',
+      scope: 'apps/control-plane/app',
+      nowMs: now + 60_000,
+    })
+    assert.equal(okDeploy.authorized, true)
+    assert.equal(okDeploy.matchedGrant?.id, grant.id)
+
+    // Forbidden targets strictly denied even if wildcard action granted
+    const denyProd = bb.checkGrant({
+      action: 'deploy:staging',
+      target: 'deploy:prod',
+      scope: 'apps/control-plane',
+      nowMs: now + 60_000,
+    })
+    assert.equal(denyProd.authorized, false)
+    assert.match(denyProd.reason, /forbidden_target:deploy:prod/)
+
+    const denyEnv = bb.checkGrant({
+      action: 'commit',
+      target: 'apps/control-plane/.env',
+      scope: 'apps/control-plane',
+      nowMs: now + 60_000,
+    })
+    assert.equal(denyEnv.authorized, false)
+    assert.match(denyEnv.reason, /forbidden_target:\.env/)
+
+    // Expired grant denied
+    const expired = bb.checkGrant({
+      action: 'commit',
+      scope: 'apps/control-plane',
+      nowMs: now + 61 * 60_000,
+    })
+    assert.equal(expired.authorized, false)
+
+    // Revoke works
+    assert.equal(bb.revokeGrant(grant.id), true)
+    assert.equal(
+      bb.checkGrant({ action: 'commit', scope: 'apps/control-plane', nowMs: now + 60_000 }).authorized,
+      false,
+    )
+    bb.close()
+
+    // CLI grant / check-grant / revoke-grant
+    const grantCli = JSON.parse(
+      execFileSync(
+        './rsi',
+        ['blackboard', '--root', dir, 'grant', '--scope', '*', '--allow', 'commit,push', '--forbid', '251,.env'],
+        { cwd: rsiRoot, encoding: 'utf8' },
+      ),
+    ) as { ok: boolean; grant: { id: string } }
+    assert.equal(grantCli.ok, true)
+
+    const checkAllowed = JSON.parse(
+      execFileSync(
+        './rsi',
+        ['blackboard', '--root', dir, 'check-grant', '--action', 'commit', '--target', 'runtime/watch.mts'],
+        { cwd: rsiRoot, encoding: 'utf8' },
+      ),
+    ) as { ok: boolean; authorized: boolean }
+    assert.equal(checkAllowed.ok, true)
+    assert.equal(checkAllowed.authorized, true)
+
+    const checkForbidden = JSON.parse(
+      execFileSync(
+        './rsi',
+        ['blackboard', '--root', dir, 'check-grant', '--action', 'commit', '--target', 'ssh 251'],
+        { cwd: rsiRoot, encoding: 'utf8' },
+      ),
+    ) as { ok: boolean; authorized: boolean; reason: string }
+    assert.equal(checkForbidden.authorized, false)
+    assert.match(checkForbidden.reason, /forbidden_target:251/)
+
+    const revokeCli = JSON.parse(
+      execFileSync('./rsi', ['blackboard', '--root', dir, 'revoke-grant', '--id', grantCli.grant.id], {
+        cwd: rsiRoot,
+        encoding: 'utf8',
+      }),
+    ) as { ok: boolean }
+    assert.equal(revokeCli.ok, true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('extractModelFamily and validateVerifierVerdict enforce cross-family, L4 surface, and contract invariants', () => {
+  assert.equal(extractModelFamily('gemini-4-hydrogen-high'), 'gemini')
+  assert.equal(extractModelFamily('gemini-4-neon-medium'), 'gemini')
+  assert.equal(extractModelFamily('claude-opus-5-5-high'), 'claude')
+  assert.equal(extractModelFamily('codex/gpt-6.2-astra'), 'openai')
+  assert.equal(extractModelFamily('auto/hy4-flash'), 'hunyuan')
+  assert.equal(extractModelFamily('qwen4-local/local/Qwen4-35B-A3B-6bit'), 'qwen')
+
+  // Same raw model family (hydrogen coder vs neon verifier) must fail cross-model check
+  const sameFamily = validateVerifierVerdict(
+    {
+      taskId: 't-cross',
+      candidateSha: 'sha-1',
+      round: 1,
+      verdict: 'pass',
+      coderModelFamily: 'gemini-4-hydrogen-high',
+      verifierModelFamily: 'gemini-4-neon-high',
+      commandEvidence: [{ command: 'node --test', exitCode: 0, outputTail: '20 passed' }],
+      findings: [],
+      summary: 'checked',
+    },
+    { requireCrossModelFamily: true },
+  )
+  assert.equal(sameFamily.valid, false)
+  assert.equal(sameFamily.crossModelVerified, false)
+
+  // Missing L4 surface evidence & missing contract invariant check must block pass
+  const missingSurfaceAndInv = validateVerifierVerdict(
+    {
+      taskId: 't-ui',
+      candidateSha: 'sha-2',
+      round: 1,
+      verdict: 'pass',
+      coderModelFamily: 'gemini-4-hydrogen-high',
+      verifierModelFamily: 'claude-opus-5-5-high',
+      touchesUserSurface: true,
+      l4SurfaceEvidence: [],
+      requiredInvariants: ['web-bidirectional-sync', 'attachments-included'],
+      contractInvariantsChecked: ['attachments-included'],
+      commandEvidence: [{ command: 'pytest -q', exitCode: 0, outputTail: '100 passed' }],
+      findings: [],
+      summary: 'unit tests pass',
+    },
+    { requireCrossModelFamily: true },
+  )
+  assert.equal(missingSurfaceAndInv.valid, false)
+  assert.equal(missingSurfaceAndInv.crossModelVerified, true)
+  assert.equal(missingSurfaceAndInv.l4SurfaceVerified, false)
+  assert.equal(missingSurfaceAndInv.invariantsVerified, false)
+  assert.match(missingSurfaceAndInv.violations.join(';'), /missing_l4_surface_evidence/)
+  assert.match(missingSurfaceAndInv.violations.join(';'), /web-bidirectional-sync/)
+
+  // Complete verdict passes
+  const clean = validateVerifierVerdict(
+    {
+      taskId: 't-ui',
+      candidateSha: 'sha-2',
+      round: 1,
+      verdict: 'pass',
+      coderModelFamily: 'gemini-4-hydrogen-high',
+      verifierModelFamily: 'claude-opus-5-5-high',
+      touchesUserSurface: true,
+      l4SurfaceEvidence: ['browser:239 screenshot final_step_10.png'],
+      requiredInvariants: ['web-bidirectional-sync', 'attachments-included'],
+      contractInvariantsChecked: ['web-bidirectional-sync', 'attachments-included'],
+      commandEvidence: [{ command: 'pytest -q', exitCode: 0, outputTail: '100 passed' }],
+      findings: [],
+      summary: 'L4 & invariants verified',
+    },
+    { requireCrossModelFamily: true },
+  )
+  assert.equal(clean.valid, true)
+  assert.equal(clean.l4SurfaceVerified, true)
+  assert.equal(clean.invariantsVerified, true)
+})
+
+test('isBenignRestartProbe and SleepPollTracker ignore short SSH restart probes while escalating real sleep polling', () => {
+  assert.equal(
+    isBenignRestartProbe("ssh staging 'pkill -f uvicorn && sleep 2 && curl -fsS http://127.0.0.1:8000/healthz'"),
+    true,
+  )
+  assert.equal(isBenignRestartProbe('while true; do sleep 2; curl http://127.0.0.1:8000/healthz; done'), false)
+  assert.equal(isBenignRestartProbe('sleep 30'), false)
+  assert.equal(isBenignRestartProbe('ssh staging "sleep 25 && curl -fsS http://127.0.0.1:8000/healthz"'), false)
+
+  const tracker = new SleepPollTracker(3)
+  const probe1 = tracker.recordTick({
+    taskId: 't-restart',
+    command: "ssh staging 'pkill uvicorn && sleep 2 && curl http://127.0.0.1:8000/healthz'",
+  })
+  const probe2 = tracker.recordTick({
+    taskId: 't-restart',
+    command: "ssh staging 'pkill uvicorn && sleep 3 && curl http://127.0.0.1:8000/healthz'",
+  })
+  assert.equal(probe1.ignoredBenignProbe, true)
+  assert.equal(probe2.ignoredBenignProbe, true)
+  assert.equal(probe2.state.consecutiveSleepPolls, 0)
+
+  tracker.recordTick({ taskId: 't-restart', command: 'sleep 30' })
+  tracker.recordTick({ taskId: 't-restart', command: 'sleep 30' })
+  const esc = tracker.recordTick({ taskId: 't-restart', command: 'sleep 30' })
+  assert.equal(esc.justEscalated, true)
+  assert.equal(esc.state.escalated, true)
+})
+
+test('auditRepository reports 0 false-positive findings (score 100) on private/rsi itself', () => {
+  const rsiRoot = join(import.meta.dirname, '..')
+  const report = auditRepository({ root: rsiRoot, mode: 'all', blackboardDb: join(tmpdir(), 'rsi-nonexistent-bb.sqlite3') })
+  assert.equal(report.findings.length, 0, `Unexpected findings: ${JSON.stringify(report.findings)}`)
+  assert.equal(report.score, 100)
 })

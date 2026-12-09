@@ -110,6 +110,7 @@ export type SleepPollTickInput = {
   candidateSha?: string
   seatId?: string
   summary?: string
+  command?: string
   ts?: number
 }
 
@@ -198,6 +199,10 @@ export type VerifierVerdict = {
   verdict: 'pass' | 'rework' | 'escalate'
   coderModelFamily?: string
   verifierModelFamily?: string
+  touchesUserSurface?: boolean
+  l4SurfaceEvidence?: string[]
+  requiredInvariants?: string[]
+  contractInvariantsChecked?: string[]
   commandEvidence: CommandEvidence[]
   findings: VerifierFinding[]
   unverifiedItems?: string[]
@@ -210,6 +215,8 @@ export type VerifierGateResult = {
   violations: string[]
   escalatedDueToRetryCap: boolean
   crossModelVerified: boolean | null
+  l4SurfaceVerified: boolean | null
+  invariantsVerified: boolean | null
 }
 
 export type ExecutionDriver = {
@@ -221,6 +228,42 @@ export type ExecutionDriver = {
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
+}
+
+export function extractModelFamily(raw: string): string {
+  const cleaned = String(raw ?? '').trim().toLowerCase()
+  if (!cleaned) return ''
+  const slashIdx = cleaned.lastIndexOf('/')
+  const modelId = slashIdx >= 0 ? cleaned.slice(slashIdx + 1) : cleaned
+  if (modelId.startsWith('gemini')) return 'gemini'
+  if (modelId.startsWith('claude')) return 'claude'
+  if (/^(?:gpt|o1|o3|o4|codex)(?:[-._]|$)/.test(modelId)) return 'openai'
+  if (modelId.startsWith('hy4') || modelId.startsWith('hunyuan')) return 'hunyuan'
+  if (modelId.startsWith('kimi')) return 'kimi'
+  if (modelId.startsWith('qwen')) return 'qwen'
+  if (modelId.startsWith('deepseek')) return 'deepseek'
+  if (modelId.startsWith('glm')) return 'glm'
+  const dashIdx = modelId.indexOf('-')
+  return dashIdx > 0 ? modelId.slice(0, dashIdx) : modelId
+}
+
+const SLEEP_DURATION_RE = /\bsleep\s+(\d+(?:\.\d+)?)\b/gi
+const LOOP_CONSTRUCT_RE = /\b(?:while|until|for)\b/i
+const RESTART_PROBE_MARKER_RE =
+  /\b(?:uvicorn|gunicorn|systemctl|launchctl|docker|nginx|pm2|pkill|kill|healthz|curl|nc|lsof|ssh|restart|reload)\b/i
+
+export function isBenignRestartProbe(command: string): boolean {
+  const cmd = String(command ?? '')
+  if (!cmd || LOOP_CONSTRUCT_RE.test(cmd) || !RESTART_PROBE_MARKER_RE.test(cmd)) return false
+  SLEEP_DURATION_RE.lastIndex = 0
+  let count = 0
+  let m: RegExpExecArray | null
+  while ((m = SLEEP_DURATION_RE.exec(cmd)) !== null) {
+    count += 1
+    const secs = Number(m[1])
+    if (!Number.isFinite(secs) || secs > 8) return false
+  }
+  return count > 0
 }
 
 function isoFromMs(ts?: number): string {
@@ -336,10 +379,18 @@ export function evaluateDelegationNeed(input: {
 
 export function validateVerifierVerdict(
   verdict: VerifierVerdict,
-  options: { maxReworkRounds?: number; requireCrossModelFamily?: boolean; requireCommandEvidence?: boolean } = {},
+  options: {
+    maxReworkRounds?: number
+    requireCrossModelFamily?: boolean
+    requireCommandEvidence?: boolean
+    requireL4SurfaceWhenTouched?: boolean
+    requireInvariantsChecked?: boolean
+  } = {},
 ): VerifierGateResult {
   const maxReworkRounds = Math.max(1, options.maxReworkRounds ?? 2)
   const requireCommandEvidence = options.requireCommandEvidence ?? true
+  const requireL4SurfaceWhenTouched = options.requireL4SurfaceWhenTouched ?? true
+  const requireInvariantsChecked = options.requireInvariantsChecked ?? true
   const violations: string[] = []
 
   if (!isNonEmptyString(verdict.taskId)) violations.push('missing taskId')
@@ -371,12 +422,35 @@ export function validateVerifierVerdict(
 
   let crossModelVerified: boolean | null = null
   if (isNonEmptyString(verdict.coderModelFamily) && isNonEmptyString(verdict.verifierModelFamily)) {
-    crossModelVerified = verdict.coderModelFamily.trim().toLowerCase() !== verdict.verifierModelFamily.trim().toLowerCase()
+    const coderFam = extractModelFamily(verdict.coderModelFamily)
+    const verifierFam = extractModelFamily(verdict.verifierModelFamily)
+    crossModelVerified = Boolean(coderFam && verifierFam && coderFam !== verifierFam)
     if (options.requireCrossModelFamily && !crossModelVerified) {
-      violations.push(`verifier model family (${verdict.verifierModelFamily}) matches coder family (${verdict.coderModelFamily})`)
+      violations.push(`verifier model family (${verifierFam || verdict.verifierModelFamily}) matches coder family (${coderFam || verdict.coderModelFamily})`)
     }
   } else if (options.requireCrossModelFamily) {
     violations.push('cross-model verification required but coder/verifier model families were not declared')
+  }
+
+  let l4SurfaceVerified: boolean | null = null
+  if (verdict.touchesUserSurface) {
+    l4SurfaceVerified = Array.isArray(verdict.l4SurfaceEvidence) && verdict.l4SurfaceEvidence.some(isNonEmptyString)
+    if (verdict.verdict === 'pass' && requireL4SurfaceWhenTouched && !l4SurfaceVerified) {
+      violations.push('missing_l4_surface_evidence: user-surface change cannot pass without L4/browser/live-surface evidence')
+    }
+  }
+
+  let invariantsVerified: boolean | null = null
+  if (Array.isArray(verdict.requiredInvariants) && verdict.requiredInvariants.length > 0) {
+    const required = verdict.requiredInvariants.map(s => s.trim()).filter(Boolean)
+    if (required.length > 0) {
+      const checkedSet = new Set((verdict.contractInvariantsChecked ?? []).map(s => s.trim()).filter(Boolean))
+      const missing = required.filter(req => !checkedSet.has(req))
+      invariantsVerified = missing.length === 0
+      if (verdict.verdict === 'pass' && requireInvariantsChecked && missing.length > 0) {
+        violations.push(`unverified_contract_invariant: ${missing.join(', ')}`)
+      }
+    }
   }
 
   let effectiveVerdict = verdict.verdict
@@ -392,6 +466,8 @@ export function validateVerifierVerdict(
     violations,
     escalatedDueToRetryCap,
     crossModelVerified,
+    l4SurfaceVerified,
+    invariantsVerified,
   }
 }
 
@@ -739,11 +815,31 @@ export class SleepPollTracker {
   recordTick(input: SleepPollTickInput): {
     state: SleepPollState
     justEscalated: boolean
+    ignoredBenignProbe?: boolean
     escalationMessage?: TypedInboxMessage
   } {
     const taskId = input.taskId || 'default-task'
     const dispatchId = input.dispatchId ?? ''
     const key = SleepPollTracker.makeKey(taskId, dispatchId)
+    if (input.command && isBenignRestartProbe(input.command)) {
+      const existing = this.#states.get(key)
+      const state: SleepPollState = existing
+        ? { ...existing }
+        : {
+            key,
+            taskId,
+            dispatchId,
+            consecutiveSleepPolls: 0,
+            escalated: false,
+            lastTickAtIso: null,
+            lastProgressAtIso: null,
+          }
+      return {
+        state,
+        justEscalated: false,
+        ignoredBenignProbe: true,
+      }
+    }
     const nowIso = isoFromMs(input.ts)
     let entry = this.#states.get(key)
     if (!entry) {

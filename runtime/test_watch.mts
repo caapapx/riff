@@ -9,10 +9,11 @@ import { apply as applyDshPlugin } from './dsh-plugin.mts'
 import { AiJudgeController, createInjectedLlmJudge, parseAiJudgeResponse, probeOpenAiCompatGateway } from './watch-ai.mts'
 import { resolveHarnessBrand, resolveModelBrand } from './watch-brands.mts'
 import { appendDailyMetricsSample, loadDailyMetrics, resolveDailyMetricsPath, summarizeDailyMetrics } from './watch-daily.mts'
-import { scanHostsForRepo } from './watch-hosts.mts'
+import { GenericHostFollower, parseHostTranscriptLine, scanHostsForRepo } from './watch-hosts.mts'
 import { createTailState, deriveKimiAgentEvidence, discoverKimiSession, parseKimiWireLine, readTailLines, writeSnapshotCache } from './watch-kimi.mts'
 import { WatchEngine, gateStatusLabel, summarizeGateChecks } from './watch-model.mts'
 import { buildDnaHelixBanner, computeHealthScore, diffFrameLines, displayWidth, hitTest, parseMouseInput, renderTuiFrame, renderTuiLayout, stripAnsi, wrapWidth } from './watch-tui.mts'
+import { mergeMagpieSessionsIntoHostScan, parseMagpieQuotaJson, parseMagpieSessionsJson, parseMagpieUsageCsv } from './watch-magpie.mts'
 import { computeWebHealthScore, startWatchWebServer } from './watch-web.mts'
 
 test('WatchEngine computes phases, governance tax, sleep polling waste, and rescue rate', () => {
@@ -298,6 +299,16 @@ test('watch-ai parses fenced JSON, degrades safely on failure, and enforces cool
   assert.equal(parsed.driftRisk, 'high')
   assert.deepEqual(parsed.kitRecommendations, ['改用 diff 投喂'])
 
+  const withThink = parseAiJudgeResponse(
+    '<think>Consider {"ignored": true} inside reasoning</think>\n{"intent_class":"bugfix","drift_risk":"low","diagnosis":"本地 Qwen4 解析正常","kit_recommendations":["保持"],"confidence":0.88}',
+    'openai-compat',
+    'qwen4-local/local/Qwen4-35B-A3B-6bit',
+    'user_prompt',
+    95,
+  )
+  assert.equal(withThink.intentClass, 'bugfix')
+  assert.equal(withThink.diagnosis, '本地 Qwen4 解析正常')
+
   const engine = new WatchEngine({ sessionId: 's3', host: 'dsh', repoRoot: '/tmp/r' })
   let calls = 0
   const port = createInjectedLlmJudge('mock', 'auto/hy4-flash', async () => {
@@ -424,6 +435,7 @@ test('watch-brands resolves Magpie harness/model icons and watch-tui renders spi
     ['claude-sonnet-4', 'claude-color'],
     ['gemini-2.5-pro', 'gemini-color'],
     ['qwen38-q8/qwen3.8-27b', 'qwen-color'],
+    ['qwen4-local/local/Qwen4-35B-A3B-6bit', 'qwen-color'],
     ['spark/spark-x2.6', 'spark-color'],
     ['glm-4.5', 'zhipu-color'],
     ['minimax-m2', 'minimax-color'],
@@ -940,7 +952,12 @@ test('watch-web serves Control Tower HTML, JSON state, interactive actions, and 
     assert.match(html, /<meta name="color-scheme" content="dark">/)
     assert.match(html, /<dialog id="inspector" closedby="any"/)
     assert.match(html, /id="dna-canvas"/)
+    assert.match(html, /id="btn-replay"/)
+    assert.match(html, /id="replay-bar"/)
     assert.match(html, /startViewTransition/)
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/)
+    assert.ok(scriptMatch)
+    new Function(scriptMatch[1])
 
     const stateRes = await fetch(`${handle.url}/api/state`)
     assert.equal(stateRes.status, 200)
@@ -974,4 +991,343 @@ test('watch-web serves Control Tower HTML, JSON state, interactive actions, and 
   } finally {
     await handle.close()
   }
+})
+
+test('GenericHostFollower tails Antigravity, Claude, and Codex transcripts incrementally without duplicates', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rsi-host-follow-'))
+  try {
+    // 1. Antigravity transcript.jsonl
+    const agyLog = join(dir, 'agy-transcript.jsonl')
+    writeFileSync(
+      agyLog,
+      [
+        JSON.stringify({
+          type: 'USER_INPUT',
+          source: 'USER_EXPLICIT',
+          created_at: '2026-12-09T04:50:00Z',
+          content: '<USER_REQUEST>\nFix SSE live progress\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nignore\n</ADDITIONAL_METADATA>',
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-09T04:50:05Z',
+          model: 'gemini-4-neon-high',
+          input_tokens: 12000,
+          cache_read_tokens: 8000,
+          output_tokens: 350,
+          tool_calls: [{ name: 'edit_file', args: { Path: join(dir, 'app.mts') } }],
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+    const agyEngine = new WatchEngine({ sessionId: 'agy-1', host: 'antigravity', repoRoot: dir })
+    const agyFollower = new GenericHostFollower(
+      {
+        host: 'antigravity',
+        sessionId: 'agy-1',
+        updatedAtIso: '2026-12-09T04:50:05Z',
+        updatedAtMs: Date.now(),
+        status: 'active',
+        title: 'Fix SSE',
+        workspaceMatch: 'exact',
+        workspacePath: dir,
+        rawPath: agyLog,
+        active: true,
+      },
+      agyEngine,
+      dir,
+    )
+    const r1 = agyFollower.poll(true)
+    assert.ok(r1.newEvents >= 5)
+    let snap = agyEngine.getSnapshot()
+    assert.equal(snap.model, 'gemini-4-neon-high')
+    assert.equal(snap.turnsTotal, 1)
+    assert.equal(snap.toolCallsTotal, 1)
+    assert.equal(snap.tokenBreakdown.totalTokens, 20350)
+    assert.ok(snap.logs.length >= 2)
+
+    appendFileSync(
+      agyLog,
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-09T04:50:12Z',
+        model: 'gemini-4-neon-high',
+        input_tokens: 1500,
+        cache_read_tokens: 18500,
+        output_tokens: 200,
+        tool_calls: [{ name: 'run_command', args: { CommandLine: 'node --test runtime/test_watch.mts' } }],
+      }) + '\n',
+      'utf8',
+    )
+    const r2 = agyFollower.poll(false)
+    assert.ok(r2.newEvents >= 3)
+    snap = agyEngine.getSnapshot()
+    assert.equal(snap.toolCallsTotal, 2)
+    assert.equal(snap.testRuns, 1)
+    assert.equal(snap.tokenBreakdown.totalTokens, 40550)
+
+    // 2. Claude JSONL
+    const claudeLog = join(dir, 'claude.jsonl')
+    writeFileSync(
+      claudeLog,
+      [
+        JSON.stringify({ type: 'user', timestamp: '2026-12-09T04:51:00Z', message: { role: 'user', content: 'Run tests' } }),
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: '2026-12-09T04:51:03Z',
+          message: {
+            model: 'claude-sonnet-5',
+            usage: { input_tokens: 500, cache_read_input_tokens: 2500, cache_creation_input_tokens: 100, output_tokens: 120 },
+            content: [{ type: 'tool_use', name: 'bash', input: { command: 'pytest -q' } }],
+          },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+    const claudeEngine = new WatchEngine({ sessionId: 'cl-1', host: 'claude', repoRoot: dir })
+    const claudeFollower = new GenericHostFollower(
+      {
+        host: 'claude',
+        sessionId: 'cl-1',
+        updatedAtIso: '2026-12-09T04:51:03Z',
+        updatedAtMs: Date.now(),
+        status: 'active',
+        title: 'Run tests',
+        workspaceMatch: 'exact',
+        workspacePath: dir,
+        rawPath: claudeLog,
+        active: true,
+      },
+      claudeEngine,
+      dir,
+    )
+    claudeFollower.poll(true)
+    const claudeSnap = claudeEngine.getSnapshot()
+    assert.equal(claudeSnap.model, 'claude-sonnet-5')
+    assert.equal(claudeSnap.toolCallsTotal, 1)
+    assert.equal(claudeSnap.testRuns, 1)
+    assert.equal(claudeSnap.tokenBreakdown.totalTokens, 3220)
+
+    // 3. Codex rollout JSONL
+    const codexLog = join(dir, 'rollout-1.jsonl')
+    writeFileSync(
+      codexLog,
+      [
+        JSON.stringify({ type: 'turn_context', timestamp: '2026-12-09T04:52:00Z', payload: { model: 'gpt-5-codex' } }),
+        JSON.stringify({ type: 'event_msg', timestamp: '2026-12-09T04:52:01Z', payload: { type: 'task_started' } }),
+        JSON.stringify({
+          type: 'response_item',
+          timestamp: '2026-12-09T04:52:02Z',
+          payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Inspect patch' }] },
+        }),
+        JSON.stringify({
+          type: 'response_item',
+          timestamp: '2026-12-09T04:52:04Z',
+          payload: { type: 'custom_tool_call', name: 'exec', input: 'vitest run' },
+        }),
+        JSON.stringify({
+          type: 'token_usage_record',
+          timestamp: '2026-12-09T04:52:05Z',
+          payload: { usage: { input_tokens: 4000, cached_input_tokens: 2000, cache_write_input_tokens: 0, output_tokens: 250 } },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+    const codexEngine = new WatchEngine({ sessionId: 'cx-1', host: 'codex', repoRoot: dir })
+    const codexFollower = new GenericHostFollower(
+      {
+        host: 'codex',
+        sessionId: 'cx-1',
+        updatedAtIso: '2026-12-09T04:52:05Z',
+        updatedAtMs: Date.now(),
+        status: 'active',
+        title: 'Inspect patch',
+        workspaceMatch: 'exact',
+        workspacePath: dir,
+        rawPath: codexLog,
+        active: true,
+      },
+      codexEngine,
+      dir,
+    )
+    codexFollower.poll(true)
+    const codexSnap = codexEngine.getSnapshot()
+    assert.equal(codexSnap.model, 'gpt-5-codex')
+    assert.equal(codexSnap.toolCallsTotal, 1)
+    assert.equal(codexSnap.testRuns, 1)
+    assert.equal(codexSnap.tokenBreakdown.totalTokens, 6250)
+
+    const replayEvents = codexFollower.loadAllForReplay()
+    assert.ok(replayEvents.length >= 4)
+    assert.ok(replayEvents.some((ev) => ev.type === 'tool.call'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('watch-magpie parses sessions, quota, usage CSV safely and enriches MultiHostScanResult', () => {
+  const sessions = parseMagpieSessionsJson(
+    JSON.stringify([
+      {
+        agent: 'antigravity',
+        id: 's-agy-1',
+        cwd: '/tmp/repo',
+        title: 'Audit sk-secret123456789 token',
+        start: '2026-12-09T04:00:00Z',
+        last: '2026-12-09T05:00:00Z',
+        input: 10000,
+        output: 500,
+        cache_read: 90000,
+        cache_write: 0,
+        cost: 12.34,
+        path: '~/.gemini/antigravity/conversations/s-agy-1.db',
+        models: [{ model: 'gemini-4-neon', input: 10000, output: 500, cache_read: 90000, cache_write: 0, cost: 12.34, priced: true }],
+      },
+    ]),
+  )
+  assert.equal(sessions.length, 1)
+  assert.equal(sessions[0].host, 'antigravity')
+  assert.equal(sessions[0].costUsd, 12.34)
+  assert.doesNotMatch(sessions[0].title, /secret123456789/)
+  assert.match(sessions[0].title, /sk-secr\*\*\*\*/)
+
+  const quotas = parseMagpieQuotaJson(
+    JSON.stringify([
+      {
+        provider: 'codex',
+        name: 'ChatGPT',
+        plan: 'pro',
+        user: 'private-email@example.com',
+        windows: [{ name: '7 days', used: 88, remaining: 12, resetsAt: '2026-12-10T15:00:00Z', holds: { cost: 420.5, routed: { calls: 120, tokens: 500000, cacheRead: 900000, cost: 420.5 } } }],
+      },
+    ]),
+  )
+  assert.equal(quotas.length, 1)
+  assert.equal(quotas[0].usedPct, 88)
+  assert.equal(quotas[0].remainingPct, 12)
+  assert.equal(JSON.stringify(quotas).includes('private-email@example.com'), false)
+
+  const usageCsv = [
+    'time,agent,model,served_model,swapped,input_tokens,output_tokens,cache_read_tokens,reasoning_tokens,cost_usd,duration_ms,ttft_ms,error,session,tries,handed_on',
+    '2026-12-09T05:00:00Z,antigravity,gemini-4-neon,gemini-4-neon,false,2000,300,50000,120,0.45,4000,1200,false,s-agy-1,1,false',
+    '2026-12-09T05:01:00Z,codex,gpt-5,gpt-5-mini,true,4000,500,10000,80,1.05,8000,3600,true,other-sess,2,true',
+  ].join('\n')
+  const usage = parseMagpieUsageCsv(usageCsv, 's-agy-1')
+  assert.ok(usage)
+  assert.equal(usage.requestCount, 2)
+  assert.equal(Math.round(usage.totalCostUsd * 100), 150)
+  assert.equal(usage.avgTtftMs, 2400)
+  assert.equal(usage.p95TtftMs, 3600)
+  assert.equal(usage.swappedCount, 1)
+  assert.equal(usage.retryCount, 1)
+  assert.equal(usage.errorCount, 1)
+  assert.equal(usage.reasoningTokens, 200)
+  assert.equal(usage.sessionRequests, 1)
+  assert.equal(Math.round(usage.sessionCostUsd * 100), 45)
+
+  const merged = mergeMagpieSessionsIntoHostScan(
+    {
+      repoRoot: '/tmp/repo',
+      preferredHost: 'auto',
+      selectedHost: null,
+      selectedSession: null,
+      sessions: [],
+      byHost: { kimi: [], claude: [], antigravity: [], codex: [] },
+      diagnostics: [],
+      scannedAtIso: '2026-12-09T05:00:00Z',
+    },
+    sessions,
+    Date.parse('2026-12-09T05:01:00Z'),
+  )
+  assert.equal(merged.sessions.length, 1)
+  assert.equal(merged.sessions[0].costUsd, 12.34)
+  assert.equal(merged.sessions[0].source, 'magpie')
+  assert.equal(merged.byHost.antigravity.length, 1)
+
+  const localSession = {
+    host: 'antigravity' as const,
+    sessionId: 's-agy-1',
+    cwd: '/tmp/repo',
+    logPath: '/tmp/repo/s-agy-1.jsonl',
+    label: 'local title',
+    model: 'gemini-4-neon-medium',
+    active: true,
+    updatedAtMs: Date.parse('2026-12-09T05:00:30Z'),
+  }
+  const enriched = mergeMagpieSessionsIntoHostScan(
+    {
+      repoRoot: '/tmp/repo',
+      preferredHost: 'auto',
+      selectedHost: 'antigravity',
+      selectedSession: localSession,
+      sessions: [localSession],
+      byHost: { kimi: [], claude: [], antigravity: [localSession], codex: [] },
+      diagnostics: [],
+      scannedAtIso: '2026-12-09T05:00:30Z',
+    },
+    sessions,
+    Date.parse('2026-12-09T05:01:00Z'),
+  )
+  assert.equal(enriched.sessions.length, 1)
+  assert.equal(enriched.sessions[0].model, 'gemini-4-neon-medium')
+  assert.equal(enriched.sessions[0].costUsd, 12.34)
+  assert.equal(enriched.selectedSession?.model, 'gemini-4-neon-medium')
+  assert.equal(enriched.selectedSession?.costUsd, 12.34)
+})
+
+test('WatchEngine tracks compaction amnesia risk, coord_poll governance tax, and filters benign SSH restart probes', () => {
+  const engine = new WatchEngine({ sessionId: 's-comp', host: 'antigravity', repoRoot: '/tmp/demo' })
+  const t0 = 1_796_800_000_000
+
+  // Compaction cycle 1: 30k -> 540k -> 40k
+  engine.ingest({ type: 'context.tokens', ts: t0, agentId: 'main', tokens: 30_000 })
+  engine.ingest({ type: 'context.tokens', ts: t0 + 1000, agentId: 'main', tokens: 540_000 })
+  engine.ingest({ type: 'context.tokens', ts: t0 + 2000, agentId: 'main', tokens: 40_000 })
+
+  // Compaction cycle 2: 510k -> 42k
+  engine.ingest({ type: 'context.tokens', ts: t0 + 3000, agentId: 'main', tokens: 510_000 })
+  engine.ingest({ type: 'context.tokens', ts: t0 + 4000, agentId: 'main', tokens: 42_000 })
+
+  // Benign SSH restart probe should NOT be classified as sleep_poll
+  const ctx = { turnSeq: 1, stepSeq: 0 }
+  const benignParsed = parseHostTranscriptLine(
+    'antigravity',
+    JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      created_at: new Date(t0 + 5000).toISOString(),
+      tool_calls: [
+        {
+          name: 'run_command',
+          args: {
+            CommandLine: "ssh staging 'pkill -f uvicorn && sleep 2 && curl -fsS http://127.0.0.1:8000/healthz'",
+          },
+        },
+      ],
+    }),
+    ctx,
+  )
+  for (const ev of benignParsed.events) engine.ingest(ev)
+
+  // 15 swarm status polls -> coord_poll category -> coord_status_polling alert & governanceTaxPct impact
+  for (let i = 0; i < 15; i++) {
+    const pollParsed = parseHostTranscriptLine(
+      'antigravity',
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        created_at: new Date(t0 + 6000 + i * 100).toISOString(),
+        tool_calls: [{ name: 'swarm', args: { action: 'status' } }],
+      }),
+      ctx,
+    )
+    for (const ev of pollParsed.events) engine.ingest(ev)
+  }
+
+  const snap = engine.getSnapshot(t0 + 10_000)
+  assert.equal(snap.sleepPollCalls, 0)
+  assert.equal(snap.startContextTokens, 30_000)
+  assert.equal(snap.peakContextTokens, 540_000)
+  assert.equal(snap.compactionCount, 2)
+  assert.equal(snap.coordPollCalls, 15)
+  assert.ok(snap.gauges.governanceTaxPct >= 80)
+  assert.ok(snap.alerts.some(a => a.code === 'compaction_amnesia_risk'))
+  assert.ok(snap.alerts.some(a => a.code === 'coord_status_polling'))
 })

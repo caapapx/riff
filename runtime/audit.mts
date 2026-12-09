@@ -105,7 +105,7 @@ function collectTargets(root: string, mode: AuditMode, maxFiles: number): Array<
 }
 
 const BOOSTER_TOKEN_RE = /\b(?:IMPORTANT|CRITICAL|MUST|NEVER|ALWAYS|STRICTLY)\b|务必|严禁|必须|绝对不要/g
-const RATIONALE_HINT_RE = /\b(?:because|reason|boundary|safety|prevent|risk|avoid)\b|原因|触发|边界|安全|防止|禁止原因/i
+const RATIONALE_HINT_RE = /\b(?:because|reason|boundary|safety|prevent|risk|avoid)\b|原因|触发|边界|安全|防止|避免|风险|禁止原因/i
 const VERIFICATION_RITUAL_RE =
   /\b(?:double[- ]check your work|re-?verify after every|always look up .* again|verify your work twice)\b|每次.*(?:重新确认|复核一遍)/i
 const REASONING_SCAFFOLD_RE =
@@ -114,7 +114,10 @@ const MANDATORY_DELEGATION_RE =
   /\b(?:always delegate|must delegate to (?:a |an )?\w* ?specialist|mandatory delegation|always spawn (?:a )?sub-?agent)\b|强制委派|必须拆成.*子代理/i
 const INTERMEDIATE_REVIEW_RE =
   /\b(?:review every tool call|evaluate after every (?:step|stage|action)|audit every intermediate)\b|每一步.*审查/i
-const CACHE_BUST_RE = /(?:systemPrompt|prefix|prompt)[\s\S]{0,120}(?:Date\.now\(\)|new Date\(\)\.toISOString\(\)|randomUUID\(\))/i
+const PREFIX_ASSIGN_RE = /\b(?:systemPrompt|staticPrefix|promptPrefix)\s*[:=]\s*(?:[`'"[]|$)/i
+const DYNAMIC_TOKEN_RE = /(?:Date\.now\(\)|new Date\(\)\.toISOString\(\)|randomUUID\(\))/
+const COMMENT_LINE_RE = /^\s*(?:\/\/|\*|\/\*|#)/
+const NEGATIVE_RATIONALE_RE = /\b(?:avoids?\s+mandatory|without\s+per-step|never\s+(?:force|mandate)|prohibit|ban|forbid)\b/i
 const UNDERSIZED_TOKEN_BUDGET_RE = /\b(?:maxTokens|max_tokens|tokenBudget)\s*[:=]\s*(\d+)\b/g
 const UNDERSIZED_TURN_BUDGET_RE = /\b(?:maxTurns|max_turns|maxSteps|max_steps)\s*[:=]\s*(\d+)\b/g
 
@@ -215,22 +218,32 @@ export function auditRepository(opts: { root: string; mode?: AuditMode; blackboa
         })
       }
     } else {
-      const mCache = CACHE_BUST_RE.exec(raw)
-      if (mCache) {
-        const lineNum = raw.slice(0, mCache.index).split(/\r?\n/).length
-        addFinding({
-          category: 'cache_busting_prefix',
-          severity: 'high',
-          surface: 'harness',
-          file: rel,
-          line: lineNum,
-          excerpt: mCache[0].replace(/\s+/g, ' ').slice(0, 120),
-          recommendation: 'Keep static prompt prefix immutable at the front and move timestamps/UUIDs to the dynamic suffix.',
-        })
-      }
-
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i]
+        const isComment = COMMENT_LINE_RE.test(line)
+        const isNegativeRationale = NEGATIVE_RATIONALE_RE.test(line)
+
+        if (!isComment && PREFIX_ASSIGN_RE.test(line)) {
+          let windowText = line
+          if (!DYNAMIC_TOKEN_RE.test(windowText) && !line.trimEnd().endsWith(';')) {
+            const next1 = lines[i + 1] ?? ''
+            const next2 = lines[i + 2] ?? ''
+            windowText = [line, next1, !next1.trimEnd().endsWith(';') ? next2 : ''].filter(Boolean).join(' ')
+          }
+          const mDyn = DYNAMIC_TOKEN_RE.exec(windowText)
+          if (mDyn) {
+            addFinding({
+              category: 'cache_busting_prefix',
+              severity: 'high',
+              surface: 'harness',
+              file: rel,
+              line: i + 1,
+              excerpt: windowText.replace(/\s+/g, ' ').trim().slice(0, 120),
+              recommendation: 'Keep static prompt prefix immutable at the front and move timestamps/UUIDs to the dynamic suffix.',
+            })
+          }
+        }
+
         UNDERSIZED_TOKEN_BUDGET_RE.lastIndex = 0
         let mt: RegExpExecArray | null
         while ((mt = UNDERSIZED_TOKEN_BUDGET_RE.exec(line)) !== null) {
@@ -262,7 +275,7 @@ export function auditRepository(opts: { root: string; mode?: AuditMode; blackboa
             })
           }
         }
-        if (MANDATORY_DELEGATION_RE.test(line)) {
+        if (!isComment && !isNegativeRationale && MANDATORY_DELEGATION_RE.test(line)) {
           addFinding({
             category: 'mandatory_delegation',
             severity: 'medium',
@@ -273,7 +286,7 @@ export function auditRepository(opts: { root: string; mode?: AuditMode; blackboa
             recommendation: 'Avoid hardcoding mandatory specialist delegation in harness code; gate by evaluateDelegationNeed().',
           })
         }
-        if (INTERMEDIATE_REVIEW_RE.test(line)) {
+        if (!isComment && !isNegativeRationale && INTERMEDIATE_REVIEW_RE.test(line)) {
           addFinding({
             category: 'redundant_intermediate_review',
             severity: 'high',

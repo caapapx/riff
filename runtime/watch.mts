@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -18,13 +18,21 @@ import {
   summarizeDailyMetrics,
 } from './watch-daily.mts'
 import type { DailyTrendSummary } from './watch-daily.mts'
-import { scanHostsForRepo } from './watch-hosts.mts'
-import type { HostKind, MultiHostScanResult } from './watch-hosts.mts'
+import { GenericHostFollower, scanHostsForRepo } from './watch-hosts.mts'
+import type { HostKind, HostSessionSummary, MultiHostScanResult } from './watch-hosts.mts'
 import { KimiSessionFollower, discoverKimiSession, probeRepoSnapshot, writeRetroDraft, writeSnapshotCache } from './watch-kimi.mts'
-import type { PhaseId, WatchSnapshot, WindowScope } from './watch-model.mts'
+import type { ObserverEvent, PhaseId, WatchSnapshot, WindowScope } from './watch-model.mts'
 import { WatchEngine } from './watch-model.mts'
 import type { HitRegion, MouseAction, OverlayTarget, TuiViewMode, UiLang } from './watch-tui.mts'
 import { diffFrameLines, hitTest, parseMouseInput, renderTuiFrame, renderTuiLayout } from './watch-tui.mts'
+import {
+  mergeMagpieSessionsIntoHostScan,
+  probeMagpieSessions,
+  probeMagpieSessionsAsync,
+  probeMagpieTelemetry,
+  probeMagpieTelemetryAsync,
+} from './watch-magpie.mts'
+import type { MagpieSessionRecord, MagpieTelemetrySnapshot } from './watch-magpie.mts'
 import { computeWebHealthScore, startWatchWebServer } from './watch-web.mts'
 
 const PACKAGE_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -65,6 +73,46 @@ const USAGE = [
   '  --dsh-profile <name>  dsh profile name when --ai-backend dsh',
   '  -h, --help            Show help',
 ].join('\n')
+
+type SessionFollowerLike = {
+  poll(includeRepo?: boolean): { newEvents: number }
+  loadAllForReplay?: () => ObserverEvent[]
+}
+
+function getKimiSessionMtimeMs(wirePath: string): number {
+  try {
+    return statSync(wirePath).mtimeMs
+  } catch {
+    return 0
+  }
+}
+
+function createFollowerForHostSession(
+  hs: HostSessionSummary,
+  repoRoot: string,
+): { engine: WatchEngine; follower: SessionFollowerLike; sessionRoot: string } {
+  if (hs.host === 'kimi') {
+    const kimiSess = discoverKimiSession({ root: repoRoot, session: hs.rawPath })
+    if (kimiSess) {
+      const eng = new WatchEngine({
+        sessionId: kimiSess.sessionId,
+        sessionTitle: kimiSess.title,
+        host: 'kimi-code',
+        repoRoot: kimiSess.cwd,
+      })
+      return { engine: eng, follower: new KimiSessionFollower(kimiSess, eng), sessionRoot: kimiSess.cwd }
+    }
+  }
+  const targetRoot = hs.workspacePath ?? repoRoot
+  const eng = new WatchEngine({
+    sessionId: hs.sessionId,
+    sessionTitle: hs.title,
+    host: hs.host,
+    repoRoot: targetRoot,
+    model: hs.model,
+  })
+  return { engine: eng, follower: new GenericHostFollower(hs, eng, targetRoot), sessionRoot: targetRoot }
+}
 
 function parseWindowFlag(raw: string | undefined, fallback: WindowScope): WindowScope {
   if (raw === 'task' || raw === 'current_task') return 'current_task'
@@ -236,38 +284,66 @@ async function run(): Promise<void> {
     !values.replay && (Boolean(values['scan-hosts']) || Boolean(values.web) || isSingleShot || preferredHost !== 'auto' || !values.session)
       ? scanHostsForRepo(root, preferredHost)
       : null
+  if (hostScan && (Boolean(values.web) || (!values.session && Boolean(values['scan-hosts'])))) {
+    hostScan = mergeMagpieSessionsIntoHostScan(hostScan, probeMagpieSessions(root))
+  }
 
+  const selectedHostSession = hostScan?.selectedSession ?? null
   let session = values.session
     ? discoverKimiSession({ root, session: values.session })
     : preferredHost === 'auto' || preferredHost === 'kimi'
       ? discoverKimiSession({ root })
       : null
 
-  if (!session && !values.session && (preferredHost === 'auto' || preferredHost === 'kimi') && hostScan?.selectedSession?.host === 'kimi' && hostScan.selectedSession.rawPath.endsWith('.jsonl')) {
-    session = discoverKimiSession({ root, session: hostScan.selectedSession.rawPath })
+  if (!session && !values.session && (preferredHost === 'auto' || preferredHost === 'kimi') && selectedHostSession?.host === 'kimi' && selectedHostSession.rawPath.endsWith('.jsonl')) {
+    session = discoverKimiSession({ root, session: selectedHostSession.rawPath })
   }
 
-  const useKimiFollower = Boolean(session && (preferredHost === 'auto' || preferredHost === 'kimi' || values.session))
-  const selectedHostSession = hostScan?.selectedSession ?? null
+  let preferHostScanSession = false
+  if (!values.session && selectedHostSession) {
+    if (selectedHostSession.host !== 'kimi') {
+      if (!session) {
+        preferHostScanSession = true
+      } else if (preferredHost === 'auto') {
+        const kimiMtimeMs = getKimiSessionMtimeMs(session.mainWirePath)
+        preferHostScanSession = selectedHostSession.active || selectedHostSession.updatedAtMs > kimiMtimeMs
+      }
+    }
+  }
+
+  const useKimiFollower = Boolean(session && !preferHostScanSession && (preferredHost === 'auto' || preferredHost === 'kimi' || values.session))
   if (!useKimiFollower && !selectedHostSession && !values['scan-hosts'] && !values.json && !values.once) {
     throw Error(`no session found for repo ${root} (pass --session <dir|wire.jsonl> or --scan-hosts)`)
   }
 
-  const resolvedHost =
-    values.host && values.host !== 'auto'
-      ? values.host
-      : useKimiFollower
-        ? 'kimi-code'
-        : selectedHostSession?.host ?? 'auto'
-  let engine = new WatchEngine({
-    sessionId: useKimiFollower && session ? session.sessionId : selectedHostSession?.sessionId ?? 'host-scan',
-    sessionTitle: useKimiFollower && session ? session.title : selectedHostSession?.title ?? basename(root),
-    host: resolvedHost,
-    repoRoot: useKimiFollower && session ? session.cwd : root,
-    model: !useKimiFollower ? selectedHostSession?.model : undefined,
-  })
-  let follower = useKimiFollower && session ? new KimiSessionFollower(session, engine) : null
-  let sessionRoot = useKimiFollower && session ? session.cwd : root
+  let engine: WatchEngine
+  let follower: SessionFollowerLike | null
+  let sessionRoot: string
+  if (useKimiFollower && session) {
+    engine = new WatchEngine({
+      sessionId: session.sessionId,
+      sessionTitle: session.title,
+      host: 'kimi-code',
+      repoRoot: session.cwd,
+    })
+    follower = new KimiSessionFollower(session, engine)
+    sessionRoot = session.cwd
+  } else if (selectedHostSession) {
+    const bound = createFollowerForHostSession(selectedHostSession, root)
+    engine = bound.engine
+    follower = bound.follower
+    sessionRoot = bound.sessionRoot
+  } else {
+    const resolvedHost = values.host && values.host !== 'auto' ? values.host : 'auto'
+    engine = new WatchEngine({
+      sessionId: 'host-scan',
+      sessionTitle: basename(root),
+      host: resolvedHost,
+      repoRoot: root,
+    })
+    follower = null
+    sessionRoot = root
+  }
 
   const aiBackend: 'api' | 'dsh' = values['ai-backend'] === 'dsh' ? 'dsh' : 'api'
   const persistCache = !values['no-persist']
@@ -333,7 +409,8 @@ async function run(): Promise<void> {
     } else if (values.digest) {
       process.stdout.write(`${JSON.stringify({ ok: true, digest, ai: snap.ai, cachePath, hostScan: compactHostScanSummary(hostScan), dailyTrend })}\n`)
     } else if (values.json) {
-      process.stdout.write(`${JSON.stringify({ ok: true, cachePath, hostScan: compactHostScanSummary(hostScan), dailyTrend, ...snap })}\n`)
+      const magpie = !values.session ? probeMagpieTelemetry({ repoRoot: root, sessionId: snap.sessionId }) : null
+      process.stdout.write(`${JSON.stringify({ ok: true, cachePath, hostScan: compactHostScanSummary(hostScan), dailyTrend, magpie, ...snap })}\n`)
     } else {
       const { cols, rows } = getTermSize()
       const frame = renderTuiFrame(snap, {
@@ -358,7 +435,93 @@ async function run(): Promise<void> {
   if (values.web) {
     let paused = false
     let statusNotice = ''
+    let replayActive = false
+    let replayPlaying = false
+    let replaySpeed: 1 | 2 | 5 = 1
+    let replayEvents: ObserverEvent[] = []
+    let replayIdx = 0
+    let replayEngine: WatchEngine | null = null
+
+    const rebuildReplayEngine = (targetIdx: number): void => {
+      const clamped = Math.max(0, Math.min(replayEvents.length, Math.floor(targetIdx)))
+      const meta = engine.getSnapshot(Date.now(), windowScope)
+      if (!replayEngine || clamped < replayIdx) {
+        replayEngine = new WatchEngine({
+          sessionId: meta.sessionId,
+          sessionTitle: meta.sessionTitle,
+          host: meta.host,
+          repoRoot: meta.repoRoot,
+          model: meta.model,
+        })
+        for (let i = 0; i < clamped; i++) {
+          replayEngine.ingest(replayEvents[i])
+        }
+      } else {
+        for (let i = replayIdx; i < clamped; i++) {
+          replayEngine.ingest(replayEvents[i])
+        }
+      }
+      replayIdx = clamped
+    }
+
+    const enterReplay = (): { ok: boolean; error?: string } => {
+      const evs = follower?.loadAllForReplay ? follower.loadAllForReplay() : []
+      if (evs.length === 0) {
+        return { ok: false, error: lang === 'en' ? 'No replay events for this session' : '该会话暂无可回放历史事件' }
+      }
+      replayEvents = evs
+      replayActive = true
+      replayPlaying = true
+      replayIdx = 0
+      replayEngine = null
+      rebuildReplayEngine(Math.min(replayEvents.length, 3))
+      statusNotice = lang === 'en' ? `Replay started (${replayEvents.length} events)` : `已进入回放模式 (${replayEvents.length} 条事件)`
+      return { ok: true }
+    }
+
+    const exitReplay = (): void => {
+      replayActive = false
+      replayPlaying = false
+      replayEngine = null
+      replayEvents = []
+      replayIdx = 0
+    }
     let dailyTrend: DailyTrendSummary = summarizeDailyMetrics(loadDailyMetrics(dailyDir, 7))
+    let magpieTelemetry: MagpieTelemetrySnapshot = {
+      available: false,
+      checkedAtIso: new Date().toISOString(),
+      sessionsCount: 0,
+      quotas: [],
+      usage24h: null,
+    }
+    let latestMagpieSessions: MagpieSessionRecord[] = []
+    let magpieRefreshing = false
+    const scanHostsMerged = (): MultiHostScanResult => {
+      const raw = scanHostsForRepo(root, preferredHost)
+      return latestMagpieSessions.length > 0 ? mergeMagpieSessionsIntoHostScan(raw, latestMagpieSessions) : raw
+    }
+    const refreshMagpieBackground = (force = false): void => {
+      if (magpieRefreshing) return
+      magpieRefreshing = true
+      const curSid = engine.getSnapshot(Date.now(), windowScope).sessionId
+      void Promise.all([
+        probeMagpieSessionsAsync(root, force),
+        probeMagpieTelemetryAsync({ repoRoot: root, sessionId: curSid, force }),
+      ])
+        .then(([mpSessions, mpTel]) => {
+          magpieTelemetry = mpTel
+          if (mpSessions.length > 0) {
+            latestMagpieSessions = mpSessions
+            if (hostScan) {
+              hostScan = mergeMagpieSessionsIntoHostScan(hostScan, latestMagpieSessions)
+            }
+          }
+          handle.broadcast()
+        })
+        .finally(() => {
+          magpieRefreshing = false
+        })
+    }
     if (follower) {
       follower.poll(true)
     } else {
@@ -384,11 +547,13 @@ async function run(): Promise<void> {
     }
 
     const buildWebState = () => {
-      const snap = engine.getSnapshot(Date.now(), windowScope)
+      const activeEngine = replayActive && replayEngine ? replayEngine : engine
+      const snap = activeEngine.getSnapshot(Date.now(), windowScope)
       return {
         snapshot: snap,
         hostScan,
         dailyTrend,
+        magpie: magpieTelemetry,
         healthScore: computeWebHealthScore(snap),
         ui: {
           lang,
@@ -398,6 +563,14 @@ async function run(): Promise<void> {
           paused,
           statusNotice,
           updatedAtIso: new Date().toISOString(),
+          replay: {
+            active: replayActive,
+            playing: replayPlaying,
+            speed: replaySpeed,
+            index: replayIdx,
+            total: replayEvents.length,
+            currentTs: replayIdx > 0 && replayIdx <= replayEvents.length ? replayEvents[replayIdx - 1].ts : (replayEvents[0]?.ts ?? 0),
+          },
         },
       }
     }
@@ -411,8 +584,9 @@ async function run(): Promise<void> {
         if (req.action === 'refresh') {
           if (follower) follower.poll(true)
           else engine.ingest(probeRepoSnapshot(root))
-          hostScan = scanHostsForRepo(root, preferredHost)
+          hostScan = scanHostsMerged()
           dailyTrend = summarizeDailyMetrics(loadDailyMetrics(dailyDir, 7))
+          refreshMagpieBackground(true)
           statusNotice = lang === 'en' ? 'Refreshed live telemetry' : '已刷新实时观测数据'
           return { ok: true, notice: statusNotice }
         }
@@ -427,6 +601,7 @@ async function run(): Promise<void> {
         }
         if (req.action === 'set_lang' && (req.value === 'zh' || req.value === 'en')) {
           lang = req.value
+          statusNotice = ''
           return { ok: true }
         }
         if (req.action === 'toggle_pause') {
@@ -450,8 +625,31 @@ async function run(): Promise<void> {
           return { ok: true, notice: statusNotice }
         }
         if (req.action === 'select_session' && req.value) {
-          const next = discoverKimiSession({ root, session: req.value })
-          if (!next) return { ok: false, error: 'session not found' }
+          const targetKey = req.value
+          const matched = hostScan?.sessions.find(s => s.sessionId === targetKey || s.rawPath === targetKey)
+          if (matched) {
+            const bound = createFollowerForHostSession(matched, root)
+            engine = bound.engine
+            follower = bound.follower
+            sessionRoot = bound.sessionRoot
+            follower.poll(true)
+            if (aiCtrl) {
+              aiCtrl.dispose()
+              aiCtrl = null
+            }
+            statusNotice =
+              lang === 'en'
+                ? `Switched to ${matched.host} · ${matched.sessionId.slice(0, 8)}`
+                : `已切换 ${matched.host} · ${matched.sessionId.slice(0, 8)}`
+            if (replayActive) {
+              const r = enterReplay()
+              if (!r.ok) exitReplay()
+            }
+            refreshMagpieBackground(false)
+            return { ok: true, notice: statusNotice }
+          }
+          const next = targetKey.endsWith('wire.jsonl') ? discoverKimiSession({ root, session: targetKey }) : null
+          if (!next) return { ok: false, error: `session not found: ${targetKey}` }
           session = next
           sessionRoot = next.cwd
           engine = new WatchEngine({
@@ -467,13 +665,62 @@ async function run(): Promise<void> {
             aiCtrl = null
           }
           statusNotice = lang === 'en' ? `Switched to ${next.sessionId.slice(0, 8)}` : `已切换会话 ${next.sessionId.slice(0, 8)}`
+          if (replayActive) {
+            const r = enterReplay()
+            if (!r.ok) exitReplay()
+          }
           return { ok: true, notice: statusNotice }
+        }
+        if (req.action === 'replay_enter') {
+          const r = enterReplay()
+          if (!r.ok) return { ok: false, error: r.error }
+          return { ok: true, notice: statusNotice }
+        }
+        if (req.action === 'replay_exit') {
+          exitReplay()
+          statusNotice = lang === 'en' ? 'Returned to live telemetry' : '已切回实时观测'
+          return { ok: true, notice: statusNotice }
+        }
+        if (req.action === 'replay_toggle') {
+          if (!replayActive) {
+            const r = enterReplay()
+            if (!r.ok) return { ok: false, error: r.error }
+            return { ok: true, notice: statusNotice }
+          }
+          if (!replayPlaying && replayIdx >= replayEvents.length) {
+            replayIdx = 0
+            replayEngine = null
+            rebuildReplayEngine(Math.min(replayEvents.length, 3))
+          }
+          replayPlaying = !replayPlaying
+          return { ok: true }
+        }
+        if (req.action === 'replay_seek' && req.value !== undefined) {
+          if (!replayActive) return { ok: false, error: 'replay not active' }
+          const n = Number(req.value)
+          if (!Number.isFinite(n)) return { ok: false, error: 'invalid seek index' }
+          replayPlaying = false
+          rebuildReplayEngine(n)
+          return { ok: true }
+        }
+        if (req.action === 'replay_step') {
+          if (!replayActive) return { ok: false, error: 'replay not active' }
+          replayPlaying = false
+          const delta = Number(req.value)
+          const step = Number.isFinite(delta) && delta !== 0 ? delta : Math.max(1, Math.round(replayEvents.length / 40))
+          rebuildReplayEngine(replayIdx + step)
+          return { ok: true }
+        }
+        if (req.action === 'replay_speed') {
+          replaySpeed = replaySpeed === 1 ? 2 : replaySpeed === 2 ? 5 : 1
+          return { ok: true }
         }
         return { ok: false, error: `unsupported action: ${req.action}` }
       },
     })
 
     process.stdout.write(`RSI Watch Web Console listening on ${handle.url}\n`)
+    refreshMagpieBackground(true)
     let tickCount = 0
     const pollTimer = setInterval(() => {
       if (paused) return
@@ -481,22 +728,41 @@ async function run(): Promise<void> {
       let changed = false
       if (follower) {
         const res = follower.poll(tickCount % 3 === 0)
-        changed = res.newEvents > 0 || tickCount % 3 === 0
+        changed = res.newEvents > 0 || tickCount % 2 === 0
       } else if (tickCount % 3 === 0) {
         engine.ingest(probeRepoSnapshot(root))
         changed = true
       }
-      if (tickCount % 5 === 0) {
-        hostScan = scanHostsForRepo(root, preferredHost)
+      if (tickCount % 6 === 0) {
+        hostScan = scanHostsMerged()
         dailyTrend = summarizeDailyMetrics(loadDailyMetrics(dailyDir, 7))
         changed = true
       }
-      if (changed) handle.broadcast()
-    }, 1200)
+      if (tickCount % 12 === 0) {
+        refreshMagpieBackground(false)
+      }
+      if (changed && !replayActive) handle.broadcast()
+    }, 1000)
+
+    const replayTimer = setInterval(() => {
+      if (!replayActive || !replayPlaying || replayEvents.length === 0) return
+      if (replayIdx >= replayEvents.length) {
+        replayPlaying = false
+        handle.broadcast()
+        return
+      }
+      const batch = Math.max(1, Math.round(replaySpeed * Math.max(1, replayEvents.length / 90)))
+      rebuildReplayEngine(replayIdx + batch)
+      if (replayIdx >= replayEvents.length) {
+        replayPlaying = false
+      }
+      handle.broadcast()
+    }, 350)
 
     await new Promise<void>((resolve) => {
       const shutdown = () => {
         clearInterval(pollTimer)
+        clearInterval(replayTimer)
         aiCtrl?.dispose()
         void handle.close().finally(resolve)
       }
@@ -508,7 +774,7 @@ async function run(): Promise<void> {
 
   // Interactive TTY mode (--live or --replay)
   const replayMode = Boolean(values.replay)
-  const replayEvents = replayMode && follower ? follower.loadAllForReplay() : []
+  const replayEvents = replayMode && follower?.loadAllForReplay ? follower.loadAllForReplay() : []
   const batchSize = Math.max(1, Number(values.speed) || 40)
   let replayIdx = 0
   let paused = false

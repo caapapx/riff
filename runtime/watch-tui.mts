@@ -640,6 +640,10 @@ function localizeAlert(a: AntiPatternAlert, lang: UiLang): string {
       return `${a.count} dirty files with 0 commits`
     case 'context_bloat':
       return `context bloated to ${formatTokens(a.count)}`
+    case 'coord_status_polling':
+      return `swarm/board status polling x${a.count}`
+    case 'compaction_amnesia_risk':
+      return `${a.count} heavy context compactions (contract amnesia risk)`
   }
 }
 
@@ -1218,6 +1222,17 @@ function buildCostView(snap: WatchSnapshot, cols: number, bodyRows: number, lang
             { text: 'Reviewer Reads  : ', fg: C.muted },
             { text: `${revMB.toFixed(2)} MB (${snap.defectCatch.rsiReviewer} seats)`, fg: revMB > 2 ? C.yellow : C.cyan },
           ],
+          [
+            { text: 'Peak Ctx/Compact: ', fg: C.muted },
+            {
+              text: `${formatTokens(snap.peakContextTokens)} (${snap.compactionCount}x compacts)`,
+              fg: snap.compactionCount >= 2 ? C.yellow : C.cyan,
+            },
+          ],
+          [
+            { text: 'Coord Polls     : ', fg: C.muted },
+            { text: `${snap.coordPollCalls}x`, fg: snap.coordPollCalls >= 12 ? C.yellow : C.green },
+          ],
         ]
       : [
           [{ text: '未命中缓存输入  : ', fg: C.muted }, { text: formatTokens(tb.inputUncached), fg: C.yellow, bold: true }],
@@ -1237,6 +1252,17 @@ function buildCostView(snap: WatchSnapshot, cols: number, bodyRows: number, lang
           [
             { text: '独审子代理盲读  : ', fg: C.muted },
             { text: `${revMB.toFixed(2)} MB (${snap.defectCatch.rsiReviewer} 席)`, fg: revMB > 2 ? C.yellow : C.cyan },
+          ],
+          [
+            { text: '峰值上下文/压缩 : ', fg: C.muted },
+            {
+              text: `${formatTokens(snap.peakContextTokens)} (${snap.compactionCount} 次压缩)`,
+              fg: snap.compactionCount >= 2 ? C.yellow : C.cyan,
+            },
+          ],
+          [
+            { text: '编排状态轮询    : ', fg: C.muted },
+            { text: `${snap.coordPollCalls} 次`, fg: snap.coordPollCalls >= 12 ? C.yellow : C.green },
           ],
         ]
 
@@ -1353,7 +1379,7 @@ function buildRetroView(
       }
     }
   } else {
-    leftBody.push([{ text: lang === 'en' ? 'No AI retro yet. Press [R] for gpt-6.2-astra deep retro.' : '尚未生成深度复盘。按 [R] 调用 gpt-6.2-astra 深度分析。', fg: C.yellow }])
+    leftBody.push([{ text: lang === 'en' ? 'No AI retro yet. Press [R] for qwen4-local deep retro.' : '尚未生成深度复盘。按 [R] 调用 qwen4-local 深度分析。', fg: C.yellow }])
   }
   leftBody.push([])
   leftBody.push([{ text: lang === 'en' ? 'Unmet Gates / Alerts:' : '当前门禁缺口 / 反模式:', fg: C.purple, bold: true }])

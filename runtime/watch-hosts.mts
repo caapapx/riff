@@ -3,7 +3,10 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, r
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { discoverKimiSession } from './watch-kimi.mts'
+import { isBenignRestartProbe } from './orchestrator.mts'
+import { createTailState, discoverKimiSession, probeRepoSnapshot, readTailLines } from './watch-kimi.mts'
+import type { FileTailState } from './watch-kimi.mts'
+import type { ObserverEvent, ToolCategory, WatchEngine } from './watch-model.mts'
 
 export type HostKind = 'kimi' | 'claude' | 'antigravity' | 'codex'
 export type HostSessionStatus = 'active' | 'idle' | 'ended' | 'archived' | 'unknown'
@@ -22,6 +25,10 @@ export type HostSessionSummary = {
   workspacePath?: string
   rawPath: string
   active: boolean
+  costUsd?: number
+  inputTokens?: number
+  cacheReadTokens?: number
+  source?: 'magpie' | 'local'
 }
 
 export type HostScanDiagnostics = {
@@ -955,5 +962,433 @@ export function scanHostsForRepo(
     byHost,
     diagnostics: [kimi.diagnostics, claude.diagnostics, antigravity.diagnostics, codex.diagnostics],
     scannedAtIso: toIsoSafe(nowMs),
+  }
+}
+
+function asRecord(raw: unknown): Record<string, unknown> {
+  if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, unknown>
+  if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+    return safeJsonParse(raw) ?? {}
+  }
+  return {}
+}
+
+function classifyGenericTool(
+  toolName: string,
+  argsObj: Record<string, unknown>,
+): { category: ToolCategory; summary: string; targetPath?: string; isWrite: boolean } {
+  const low = toolName.toLowerCase()
+  const rawPath =
+    typeof argsObj.Path === 'string'
+      ? argsObj.Path
+      : typeof argsObj.path === 'string'
+        ? argsObj.path
+        : typeof argsObj.file_path === 'string'
+          ? argsObj.file_path
+          : undefined
+  const shortPath = rawPath ? basename(rawPath) : ''
+
+  if (
+    low === 'edit_file' ||
+    low === 'write_file' ||
+    low === 'edit' ||
+    low === 'write' ||
+    low === 'multi_edit' ||
+    low === 'replace_file_content' ||
+    low.includes('write_to_file')
+  ) {
+    if (rawPath && rawPath.includes('HANDOFF.md')) {
+      return { category: 'handoff', summary: `${toolName} HANDOFF.md`, targetPath: rawPath, isWrite: true }
+    }
+    return {
+      category: 'code',
+      summary: shortPath ? `${toolName} ${shortPath}` : toolName,
+      targetPath: rawPath,
+      isWrite: true,
+    }
+  }
+
+  if (
+    low === 'read_file' ||
+    low === 'view_file' ||
+    low === 'read' ||
+    low === 'grep' ||
+    low === 'glob' ||
+    low.startsWith('search_') ||
+    low === 'find_by_name' ||
+    low === 'grep_search'
+  ) {
+    return {
+      category: 'read',
+      summary: shortPath ? `${toolName} ${shortPath}` : toolName,
+      targetPath: rawPath,
+      isWrite: false,
+    }
+  }
+
+  if (low === 'run_command' || low === 'bash' || low === 'exec' || low === 'shell' || low === 'terminal') {
+    const cmd =
+      typeof argsObj.CommandLine === 'string'
+        ? argsObj.CommandLine
+        : typeof argsObj.command === 'string'
+          ? argsObj.command
+          : typeof argsObj.cmd === 'string'
+            ? argsObj.cmd
+            : typeof argsObj.input === 'string'
+              ? argsObj.input
+              : ''
+    const summary = compactText(cmd ? `$ ${cmd}` : toolName, 80)
+    if (/\bgit\s+commit\b/.test(cmd)) return { category: 'git_commit', summary, isWrite: false }
+    if (/(?:pytest|node\s+--test|vitest|unittest|npm\s+test)/.test(cmd)) return { category: 'test', summary, isWrite: false }
+    if (/(?:eval-ultra|validate_pack)/.test(cmd)) return { category: 'eval_ultra', summary, isWrite: false }
+    if (/\bsleep\s+\d+/.test(cmd) && !isBenignRestartProbe(cmd)) return { category: 'sleep_poll', summary, isWrite: false }
+    if (/\brsi\b|RSI\.py/.test(cmd)) return { category: 'rsi_cli', summary, isWrite: false }
+    return { category: 'other', summary, isWrite: false }
+  }
+
+  if (low === 'read_board') {
+    return { category: 'coord_poll', summary: 'read_board', isWrite: false }
+  }
+
+  if (low.includes('browser') || low.includes('cua') || low.includes('playwright')) {
+    return { category: 'l4_browser', summary: toolName, isWrite: false }
+  }
+
+  if (low.includes('subagent') || low === 'swarm' || low === 'agent' || low === 'task') {
+    if (low === 'swarm') {
+      const actionVal = String(argsObj.action ?? '').replace(/"/g, '').trim().toLowerCase()
+      if (actionVal === 'status') {
+        return { category: 'coord_poll', summary: 'swarm status', isWrite: false }
+      }
+    }
+    const roleHint = `${String(argsObj.TypeName ?? '')} ${String(argsObj.subagent_type ?? '')} ${String(argsObj.role ?? '')} ${String(argsObj.Role ?? '')} ${String(argsObj.Prompt ?? argsObj.prompt ?? '')}`.toLowerCase()
+    if (roleHint.includes('review') || roleHint.includes('独审') || roleHint.includes('审查')) {
+      return { category: 'review_subagent', summary: `${toolName} reviewer`, isWrite: false }
+    }
+    return { category: 'other', summary: toolName, isWrite: false }
+  }
+
+  return { category: 'other', summary: shortPath ? `${toolName} ${shortPath}` : toolName, targetPath: rawPath, isWrite: false }
+}
+
+function stripAntigravityRequestWrapper(raw: string): string {
+  const withoutMeta = raw.replace(/<ADDITIONAL_METADATA>[\s\S]*/g, '').replace(/<SYSTEM_MESSAGE>[\s\S]*/g, '')
+  const match = withoutMeta.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/)
+  const text = match ? match[1] : withoutMeta.replace(/<\/?USER_REQUEST>/g, '')
+  return text.trim()
+}
+
+export function parseHostTranscriptLine(
+  host: Exclude<HostKind, 'kimi'>,
+  rawLine: string,
+  ctx: { turnSeq: number; stepSeq: number },
+): { events: ObserverEvent[]; model?: string } {
+  const trimmed = rawLine.trim()
+  if (!trimmed) return { events: [] }
+  const obj = safeJsonParse(trimmed)
+  if (!obj) return { events: [] }
+
+  const events: ObserverEvent[] = []
+  let model: string | undefined
+
+  if (host === 'antigravity') {
+    const ts = parseTimestampMs(obj.created_at, Date.now())
+    const typ = typeof obj.type === 'string' ? obj.type : ''
+    if (typ === 'USER_INPUT' && obj.source === 'USER_EXPLICIT') {
+      const content = typeof obj.content === 'string' ? stripAntigravityRequestWrapper(obj.content) : ''
+      if (content) {
+        ctx.turnSeq += 1
+        ctx.stepSeq = 0
+        const turnId = String(ctx.turnSeq)
+        events.push({ type: 'turn.start', ts, turnId, source: 'user', summary: compactText(content, 80) })
+        events.push({ type: 'user.prompt', ts, turnId, text: content })
+      }
+      return { events }
+    }
+    if (typ === 'PLANNER_RESPONSE') {
+      if (ctx.turnSeq === 0) ctx.turnSeq = 1
+      const turnId = String(ctx.turnSeq)
+      if (typeof obj.model === 'string' && obj.model.trim()) model = obj.model.trim()
+      const inUncached = Number(obj.input_tokens ?? 0)
+      const cacheRead = Number(obj.cache_read_tokens ?? 0)
+      const outTok = Number(obj.output_tokens ?? 0)
+      const inTotal = (Number.isFinite(inUncached) ? inUncached : 0) + (Number.isFinite(cacheRead) ? cacheRead : 0)
+      const safeOut = Number.isFinite(outTok) ? outTok : 0
+      if (inTotal + safeOut > 0) {
+        events.push({
+          type: 'usage',
+          ts,
+          turnId,
+          inputTokens: inTotal,
+          inputUncached: Number.isFinite(inUncached) ? inUncached : 0,
+          inputCacheRead: Number.isFinite(cacheRead) ? cacheRead : 0,
+          inputCacheCreation: 0,
+          outputTokens: safeOut,
+          totalTokens: inTotal + safeOut,
+        })
+        events.push({ type: 'context.tokens', ts, tokens: inTotal })
+      }
+      const calls = Array.isArray(obj.tool_calls) ? obj.tool_calls : []
+      if (calls.length > 0) {
+        for (const rawTc of calls) {
+          if (!rawTc || typeof rawTc !== 'object') continue
+          const tc = rawTc as Record<string, unknown>
+          const toolName = typeof tc.name === 'string' ? tc.name : 'tool'
+          const argsObj = asRecord(tc.args)
+          ctx.stepSeq += 1
+          const cls = classifyGenericTool(toolName, argsObj)
+          events.push({
+            type: 'tool.call',
+            ts,
+            turnId,
+            step: ctx.stepSeq,
+            toolName,
+            category: cls.category,
+            summary: cls.summary,
+            targetPath: cls.targetPath,
+            isWrite: cls.isWrite,
+          })
+        }
+        events.push({ type: 'agent.evidence', ts, state: 'verified_working' })
+      } else {
+        events.push({ type: 'turn.end', ts, turnId, reason: 'done', model })
+      }
+      return { events, model }
+    }
+    if (typ === 'GENERIC' && obj.status === 'RUNNING') {
+      events.push({ type: 'agent.evidence', ts, state: 'verified_working' })
+      return { events }
+    }
+    return { events }
+  }
+
+  if (host === 'claude') {
+    const ts = parseTimestampMs(obj.timestamp, Date.now())
+    const typ = typeof obj.type === 'string' ? obj.type : ''
+    const msg = obj.message && typeof obj.message === 'object' ? (obj.message as Record<string, unknown>) : null
+    if (typ === 'user' && msg) {
+      const contentRaw = msg.content
+      let userText = ''
+      if (typeof contentRaw === 'string') {
+        userText = contentRaw.trim()
+      } else if (Array.isArray(contentRaw)) {
+        const textBlocks = contentRaw.filter(
+          (b): b is { type?: unknown; text?: unknown } => b !== null && typeof b === 'object' && (b as { type?: unknown }).type === 'text',
+        )
+        userText = textBlocks.map(b => (typeof b.text === 'string' ? b.text : '')).join(' ').trim()
+      }
+      if (userText) {
+        ctx.turnSeq += 1
+        ctx.stepSeq = 0
+        const turnId = String(ctx.turnSeq)
+        events.push({ type: 'turn.start', ts, turnId, source: 'user', summary: compactText(userText, 80) })
+        events.push({ type: 'user.prompt', ts, turnId, text: userText })
+      }
+      return { events }
+    }
+    if (typ === 'assistant' && msg) {
+      if (ctx.turnSeq === 0) ctx.turnSeq = 1
+      const turnId = String(ctx.turnSeq)
+      if (typeof msg.model === 'string' && msg.model.trim() && msg.model !== '<synthetic>') {
+        model = msg.model.trim()
+      }
+      const usage = msg.usage && typeof msg.usage === 'object' ? (msg.usage as Record<string, unknown>) : null
+      if (usage) {
+        const inUncached = Number(usage.input_tokens ?? 0)
+        const cacheRead = Number(usage.cache_read_input_tokens ?? 0)
+        const cacheCreate = Number(usage.cache_creation_input_tokens ?? 0)
+        const outTok = Number(usage.output_tokens ?? 0)
+        const inTotal = inUncached + cacheRead + cacheCreate
+        if (inTotal + outTok > 0) {
+          events.push({
+            type: 'usage',
+            ts,
+            turnId,
+            inputTokens: inTotal,
+            inputUncached: inUncached,
+            inputCacheRead: cacheRead,
+            inputCacheCreation: cacheCreate,
+            outputTokens: outTok,
+            totalTokens: inTotal + outTok,
+          })
+          events.push({ type: 'context.tokens', ts, tokens: inTotal })
+        }
+      }
+      const blocks = Array.isArray(msg.content) ? msg.content : []
+      let sawToolUse = false
+      for (const blk of blocks) {
+        if (!blk || typeof blk !== 'object') continue
+        const b = blk as Record<string, unknown>
+        if (b.type === 'tool_use') {
+          sawToolUse = true
+          const toolName = typeof b.name === 'string' ? b.name : 'tool'
+          const cls = classifyGenericTool(toolName, asRecord(b.input))
+          ctx.stepSeq += 1
+          events.push({
+            type: 'tool.call',
+            ts,
+            turnId,
+            step: ctx.stepSeq,
+            toolName,
+            category: cls.category,
+            summary: cls.summary,
+            targetPath: cls.targetPath,
+            isWrite: cls.isWrite,
+          })
+        }
+      }
+      if (sawToolUse) {
+        events.push({ type: 'agent.evidence', ts, state: 'verified_working' })
+      } else {
+        events.push({ type: 'turn.end', ts, turnId, reason: 'done', model })
+      }
+      return { events, model }
+    }
+    return { events }
+  }
+
+  // codex rollout-*.jsonl
+  const ts = parseTimestampMs(obj.timestamp, Date.now())
+  const typ = typeof obj.type === 'string' ? obj.type : ''
+  const pl = obj.payload && typeof obj.payload === 'object' ? (obj.payload as Record<string, unknown>) : null
+  if (!pl) return { events }
+
+  if (typ === 'turn_context') {
+    if (typeof pl.model === 'string' && pl.model.trim()) model = pl.model.trim()
+    return { events, model }
+  }
+  if (typ === 'event_msg' && pl.type === 'task_started') {
+    ctx.turnSeq += 1
+    ctx.stepSeq = 0
+    events.push({ type: 'turn.start', ts, turnId: String(ctx.turnSeq), source: 'user' })
+    return { events }
+  }
+  if (typ === 'response_item' && pl.type === 'message' && pl.role === 'user') {
+    if (ctx.turnSeq === 0) ctx.turnSeq = 1
+    const text = extractTextContent(pl.content)
+    if (text) {
+      events.push({ type: 'user.prompt', ts, turnId: String(ctx.turnSeq), text })
+    }
+    return { events }
+  }
+  if (typ === 'response_item' && (pl.type === 'function_call' || pl.type === 'custom_tool_call')) {
+    if (ctx.turnSeq === 0) ctx.turnSeq = 1
+    const turnId = String(ctx.turnSeq)
+    const toolName = typeof pl.name === 'string' ? pl.name : 'tool'
+    const argsRaw = pl.type === 'custom_tool_call' ? pl.input : pl.arguments
+    const argsObj = typeof argsRaw === 'string' && !argsRaw.trim().startsWith('{') ? { input: argsRaw } : asRecord(argsRaw)
+    ctx.stepSeq += 1
+    const cls = classifyGenericTool(toolName, argsObj)
+    events.push({
+      type: 'tool.call',
+      ts,
+      turnId,
+      step: ctx.stepSeq,
+      toolName,
+      category: cls.category,
+      summary: cls.summary,
+      targetPath: cls.targetPath,
+      isWrite: cls.isWrite,
+    })
+    events.push({ type: 'agent.evidence', ts, state: 'verified_working' })
+    return { events }
+  }
+  if (typ === 'token_usage_record') {
+    const usage = pl.usage && typeof pl.usage === 'object' ? (pl.usage as Record<string, unknown>) : null
+    if (usage) {
+      const inUncached = Number(usage.input_tokens ?? 0)
+      const cacheRead = Number(usage.cached_input_tokens ?? 0)
+      const cacheCreate = Number(usage.cache_write_input_tokens ?? 0)
+      const outTok = Number(usage.output_tokens ?? 0)
+      const inTotal = inUncached + cacheRead + cacheCreate
+      if (inTotal + outTok > 0) {
+        events.push({
+          type: 'usage',
+          ts,
+          turnId: String(Math.max(1, ctx.turnSeq)),
+          inputTokens: inTotal,
+          inputUncached: inUncached,
+          inputCacheRead: cacheRead,
+          inputCacheCreation: cacheCreate,
+          outputTokens: outTok,
+          totalTokens: inTotal + outTok,
+        })
+        events.push({ type: 'context.tokens', ts, tokens: inTotal })
+      }
+    }
+    return { events }
+  }
+  return { events }
+}
+
+export class GenericHostFollower {
+  #session: HostSessionSummary
+  #engine: WatchEngine
+  #repoRoot: string
+  #tail: FileTailState
+  #ctx = { turnSeq: 0, stepSeq: 0 }
+  #initialized = false
+  #lastRepoProbeAt = 0
+
+  constructor(session: HostSessionSummary, engine: WatchEngine, repoRoot: string) {
+    this.#session = session
+    this.#engine = engine
+    this.#repoRoot = repoRoot
+    this.#tail = createTailState(session.rawPath)
+    this.#engine.setSessionMeta({
+      sessionId: session.sessionId,
+      sessionTitle: session.title,
+      host: session.host,
+      repoRoot: session.workspacePath ?? repoRoot,
+      model: session.model,
+    })
+  }
+
+  poll(includeRepo = false): { newEvents: number } {
+    const nowMs = Date.now()
+    let newEvents = 0
+    if (this.#session.host !== 'kimi' && safeStat(this.#session.rawPath)?.isFile()) {
+      const lines = readTailLines(this.#tail)
+      for (const line of lines) {
+        const parsed = parseHostTranscriptLine(this.#session.host, line, this.#ctx)
+        if (parsed.model) {
+          this.#engine.setSessionMeta({ model: parsed.model })
+        }
+        for (const ev of parsed.events) {
+          this.#engine.ingest(ev)
+          newEvents += 1
+        }
+      }
+    }
+
+    if (!this.#initialized || includeRepo || nowMs - this.#lastRepoProbeAt >= 5000) {
+      this.#lastRepoProbeAt = nowMs
+      this.#engine.ingest(probeRepoSnapshot(this.#repoRoot))
+    }
+
+    const st = safeStat(this.#session.rawPath)
+    const mtimeMs = st?.mtimeMs ?? this.#session.updatedAtMs
+    if (newEvents > 0 || nowMs - mtimeMs <= 120_000) {
+      this.#engine.ingest({ type: 'agent.evidence', ts: Math.max(nowMs, mtimeMs), state: 'verified_working' })
+    }
+
+    this.#initialized = true
+    return { newEvents }
+  }
+
+  loadAllForReplay(): ObserverEvent[] {
+    const all: ObserverEvent[] = []
+    if (this.#session.host !== 'kimi' && safeStat(this.#session.rawPath)?.isFile()) {
+      const ctx = { turnSeq: 0, stepSeq: 0 }
+      const raw = readFileSync(this.#session.rawPath, 'utf8')
+      for (const line of raw.split('\n')) {
+        if (!line.trim()) continue
+        const parsed = parseHostTranscriptLine(this.#session.host, line, ctx)
+        all.push(...parsed.events)
+      }
+    }
+    all.sort((a, b) => a.ts - b.ts)
+    all.push(probeRepoSnapshot(this.#repoRoot))
+    return all
   }
 }

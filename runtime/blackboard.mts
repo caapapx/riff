@@ -6,7 +6,27 @@ import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-export type BlackboardEntryKind = 'evidence' | 'assignment' | 'verdict' | 'note' | 'artifact'
+export type BlackboardEntryKind = 'evidence' | 'assignment' | 'verdict' | 'note' | 'artifact' | 'invariant'
+
+export type AuthGrantStatus = 'active' | 'revoked'
+
+export type AuthGrant = {
+  id: string
+  scope: string
+  allowedActions: string[]
+  forbiddenTargets: string[]
+  stopConditions: string[]
+  grantedBy: string
+  grantedAtIso: string
+  expiresAtIso: string
+  status: AuthGrantStatus
+}
+
+export type GrantCheckResult = {
+  authorized: boolean
+  matchedGrant?: AuthGrant
+  reason: string
+}
 
 export type BlackboardEntry = {
   id: string
@@ -39,7 +59,62 @@ export type BlackboardSummary = {
   entriesByKind: Record<string, number>
   openIssueCount: number
   resolvedIssueCount: number
+  activeGrantCount: number
+  invariantCount: number
   recentTopics: string[]
+}
+
+function normalizeStringList(items: readonly string[] | undefined): string[] {
+  if (!Array.isArray(items)) return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const raw of items) {
+    const trimmed = String(raw ?? '').trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+  return out
+}
+
+function normalizePathLike(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\.\//, '')
+    .replace(/\/+$/, '')
+    .toLowerCase()
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function targetMatchesForbidden(target: string, forbidden: string): boolean {
+  const normTarget = normalizePathLike(target)
+  const normForbid = normalizePathLike(forbidden)
+  if (!normTarget || !normForbid) return false
+  if (normTarget === normForbid) return true
+  if (normTarget.startsWith(`${normForbid}/`) || normTarget.endsWith(`/${normForbid}`)) return true
+  const boundaryRe = new RegExp(`(?:^|[^a-z0-9_])${escapeRegExp(normForbid)}(?:$|[^a-z0-9_])`, 'i')
+  return boundaryRe.test(normTarget)
+}
+
+function scopeMatchesGrant(grantScope: string, requestedScope?: string): boolean {
+  const gs = normalizePathLike(grantScope)
+  if (!gs || gs === '*') return true
+  if (!requestedScope || !requestedScope.trim()) return true
+  const rs = normalizePathLike(requestedScope)
+  return rs === gs || rs.startsWith(`${gs}/`)
+}
+
+function parseJsonStringArray(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.map(x => String(x)).filter(Boolean) : []
+  } catch {
+    return []
+  }
 }
 
 export function resolveBlackboardPath(repoRoot: string, explicitDb?: string): string {
@@ -98,6 +173,19 @@ export class SharedBlackboard {
         resolved_at_iso TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_issues_status_time ON harness_issues(status, created_at_iso DESC);
+
+      CREATE TABLE IF NOT EXISTS auth_grants (
+        id TEXT PRIMARY KEY,
+        scope TEXT NOT NULL,
+        allowed_actions_json TEXT NOT NULL,
+        forbidden_targets_json TEXT NOT NULL,
+        stop_conditions_json TEXT NOT NULL,
+        granted_by TEXT NOT NULL,
+        granted_at_iso TEXT NOT NULL,
+        expires_at_iso TEXT NOT NULL,
+        status TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_grants_status_exp ON auth_grants(status, expires_at_iso DESC);
     `)
   }
 
@@ -293,6 +381,149 @@ export class SharedBlackboard {
     return Number(res.changes) > 0
   }
 
+  issueGrant(input: {
+    id?: string
+    scope: string
+    allowedActions: string[]
+    forbiddenTargets?: string[]
+    stopConditions?: string[]
+    grantedBy?: string
+    ttlMinutes?: number
+    grantedAtIso?: string
+    expiresAtIso?: string
+  }): AuthGrant {
+    const nowMs = input.grantedAtIso ? Date.parse(input.grantedAtIso) : Date.now()
+    const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now()
+    const ttlMin = typeof input.ttlMinutes === 'number' && Number.isFinite(input.ttlMinutes) && input.ttlMinutes > 0 ? input.ttlMinutes : 480
+    const grantedAtIso = input.grantedAtIso ?? new Date(safeNowMs).toISOString()
+    const expiresAtIso = input.expiresAtIso ?? new Date(safeNowMs + ttlMin * 60_000).toISOString()
+
+    const grant: AuthGrant = {
+      id: input.id?.trim() || `gr-${randomUUID().slice(0, 12)}`,
+      scope: input.scope.trim() || '*',
+      allowedActions: normalizeStringList(input.allowedActions),
+      forbiddenTargets: normalizeStringList(input.forbiddenTargets),
+      stopConditions: normalizeStringList(input.stopConditions),
+      grantedBy: input.grantedBy?.trim() || 'owner',
+      grantedAtIso,
+      expiresAtIso,
+      status: 'active',
+    }
+
+    this.#db
+      .prepare(
+        `INSERT INTO auth_grants (
+           id, scope, allowed_actions_json, forbidden_targets_json, stop_conditions_json,
+           granted_by, granted_at_iso, expires_at_iso, status
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')
+         ON CONFLICT(id) DO UPDATE SET
+           scope = excluded.scope,
+           allowed_actions_json = excluded.allowed_actions_json,
+           forbidden_targets_json = excluded.forbidden_targets_json,
+           stop_conditions_json = excluded.stop_conditions_json,
+           granted_by = excluded.granted_by,
+           granted_at_iso = excluded.granted_at_iso,
+           expires_at_iso = excluded.expires_at_iso,
+           status = 'active'`,
+      )
+      .run(
+        grant.id,
+        grant.scope,
+        JSON.stringify(grant.allowedActions),
+        JSON.stringify(grant.forbiddenTargets),
+        JSON.stringify(grant.stopConditions),
+        grant.grantedBy,
+        grant.grantedAtIso,
+        grant.expiresAtIso,
+      )
+    return grant
+  }
+
+  listGrants(filter: { status?: 'active' | 'revoked' | 'expired'; nowMs?: number; limit?: number } = {}): AuthGrant[] {
+    const nowMs = typeof filter.nowMs === 'number' && Number.isFinite(filter.nowMs) ? filter.nowMs : Date.now()
+    const limit = Math.max(1, Math.min(200, Math.floor(filter.limit ?? 50)))
+    const rows = this.#db
+      .prepare(
+        `SELECT id, scope, allowed_actions_json, forbidden_targets_json, stop_conditions_json,
+                granted_by, granted_at_iso, expires_at_iso, status
+         FROM auth_grants
+         ORDER BY granted_at_iso DESC, rowid DESC
+         LIMIT 500`,
+      )
+      .all() as Array<{
+      id: string
+      scope: string
+      allowed_actions_json: string
+      forbidden_targets_json: string
+      stop_conditions_json: string
+      granted_by: string
+      granted_at_iso: string
+      expires_at_iso: string
+      status: string
+    }>
+
+    const grants: AuthGrant[] = []
+    for (const row of rows) {
+      const expMs = Date.parse(row.expires_at_iso)
+      const isExpired = Number.isFinite(expMs) && expMs <= nowMs
+      if (filter.status === 'revoked' && row.status !== 'revoked') continue
+      if (filter.status === 'active' && (row.status !== 'active' || isExpired)) continue
+      if (filter.status === 'expired' && (row.status !== 'active' || !isExpired)) continue
+      grants.push({
+        id: row.id,
+        scope: row.scope,
+        allowedActions: parseJsonStringArray(row.allowed_actions_json),
+        forbiddenTargets: parseJsonStringArray(row.forbidden_targets_json),
+        stopConditions: parseJsonStringArray(row.stop_conditions_json),
+        grantedBy: row.granted_by,
+        grantedAtIso: row.granted_at_iso,
+        expiresAtIso: row.expires_at_iso,
+        status: (row.status === 'revoked' ? 'revoked' : 'active') as AuthGrantStatus,
+      })
+      if (grants.length >= limit) break
+    }
+    return grants
+  }
+
+  checkGrant(input: { action: string; target?: string; scope?: string; nowMs?: number }): GrantCheckResult {
+    const action = input.action.trim()
+    if (!action) return { authorized: false, reason: 'missing_action' }
+    const activeGrants = this.listGrants({ status: 'active', nowMs: input.nowMs, limit: 200 })
+    const target = input.target?.trim() ?? ''
+
+    if (target) {
+      for (const grant of activeGrants) {
+        for (const forbidden of grant.forbiddenTargets) {
+          if (targetMatchesForbidden(target, forbidden)) {
+            return {
+              authorized: false,
+              matchedGrant: grant,
+              reason: `forbidden_target:${forbidden}`,
+            }
+          }
+        }
+      }
+    }
+
+    for (const grant of activeGrants) {
+      if (!scopeMatchesGrant(grant.scope, input.scope)) continue
+      if (grant.allowedActions.includes(action) || grant.allowedActions.includes('*')) {
+        return {
+          authorized: true,
+          matchedGrant: grant,
+          reason: 'matched_active_grant',
+        }
+      }
+    }
+
+    return { authorized: false, reason: 'no_matching_active_grant' }
+  }
+
+  revokeGrant(id: string): boolean {
+    const res = this.#db.prepare(`UPDATE auth_grants SET status = 'revoked' WHERE id = ? AND status = 'active'`).run(id)
+    return Number(res.changes) > 0
+  }
+
   summary(): BlackboardSummary {
     const kindRows = this.#db
       .prepare(`SELECT kind, COUNT(*) AS cnt FROM entries GROUP BY kind`)
@@ -314,6 +545,9 @@ export class SharedBlackboard {
       else if (r.status === 'resolved') resolvedIssueCount = Number(r.cnt)
     }
 
+    const activeGrantCount = this.listGrants({ status: 'active', limit: 200 }).length
+    const invariantCount = entriesByKind.invariant ?? 0
+
     const topicRows = this.#db
       .prepare(`SELECT topic FROM entries GROUP BY topic ORDER BY MAX(created_at_iso) DESC LIMIT 8`)
       .all() as Array<{ topic: string }>
@@ -324,6 +558,8 @@ export class SharedBlackboard {
       entriesByKind,
       openIssueCount,
       resolvedIssueCount,
+      activeGrantCount,
+      invariantCount,
       recentTopics: topicRows.map(r => r.topic),
     }
   }
@@ -363,6 +599,14 @@ function runCli(): void {
       id: { type: 'string' },
       status: { type: 'string' },
       limit: { type: 'string' },
+      scope: { type: 'string' },
+      allow: { type: 'string' },
+      forbid: { type: 'string' },
+      stop: { type: 'string' },
+      by: { type: 'string' },
+      'ttl-min': { type: 'string' },
+      action: { type: 'string' },
+      target: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   })
@@ -370,11 +614,11 @@ function runCli(): void {
   if (values.help) {
     process.stdout.write(
       [
-        'Usage: rsi blackboard <summary|post|query|report-issue|issues|resolve-issue> [options]',
+        'Usage: rsi blackboard <summary|post|query|report-issue|issues|resolve-issue|grant|grants|check-grant|revoke-grant> [options]',
         '  --root, --repo <dir>   Target repo root (default: .)',
         '  --db <path>            Explicit sqlite db path',
         '  --topic <name>         Entry topic',
-        '  --kind <kind>          evidence | assignment | verdict | note | artifact',
+        '  --kind <kind>          evidence | assignment | verdict | note | artifact | invariant',
         '  --author <id>          Agent / worker id',
         '  --sha <sha>            Candidate commit SHA',
         '  --payload <json>       JSON payload object',
@@ -383,8 +627,16 @@ function runCli(): void {
         '  --summary <text>       Issue summary',
         '  --detail <text>        Issue detail',
         '  --ref <ref>            Evidence reference',
-        '  --id <id>              Issue id for resolve-issue',
-        '  --status <st>          open | resolved',
+        '  --id <id>              Issue/grant id for resolve-issue / revoke-grant',
+        '  --status <st>          open | resolved (issues) or active | revoked | expired (grants)',
+        '  --scope <scope>        Grant scope path or * (default: *)',
+        '  --allow <csv>          Comma-separated allowed actions (e.g. commit,push,deploy:staging)',
+        '  --forbid <csv>         Comma-separated forbidden targets (e.g. deploy:prod,.env)',
+        '  --stop <csv>           Comma-separated stop conditions',
+        '  --by <id>              Grant issuer id (default: owner)',
+        '  --ttl-min <n>          Grant TTL in minutes (default: 480)',
+        '  --action <name>        Action name for check-grant',
+        '  --target <target>      Optional target path/host for check-grant',
         '  --limit <n>            Max rows',
       ].join('\n') + '\n',
     )
@@ -450,6 +702,42 @@ function runCli(): void {
       if (!values.id) throw new Error('resolve-issue requires --id')
       const resolved = bb.resolveIssue(values.id)
       process.stdout.write(`${JSON.stringify({ ok: resolved, id: values.id })}\n`)
+      return
+    }
+    if (cmd === 'grant') {
+      const splitCsv = (raw?: string) => (raw ? raw.split(',').map(s => s.trim()).filter(Boolean) : [])
+      const grant = bb.issueGrant({
+        scope: values.scope ?? '*',
+        allowedActions: splitCsv(values.allow),
+        forbiddenTargets: splitCsv(values.forbid),
+        stopConditions: splitCsv(values.stop),
+        grantedBy: values.by,
+        ttlMinutes: values['ttl-min'] ? Number(values['ttl-min']) : undefined,
+      })
+      process.stdout.write(`${JSON.stringify({ ok: true, grant })}\n`)
+      return
+    }
+    if (cmd === 'grants') {
+      const st = values.status
+      const grantStatus = st === 'active' || st === 'revoked' || st === 'expired' ? st : undefined
+      const grants = bb.listGrants({ status: grantStatus, limit })
+      process.stdout.write(`${JSON.stringify({ ok: true, dbPath, count: grants.length, grants })}\n`)
+      return
+    }
+    if (cmd === 'check-grant') {
+      if (!values.action) throw new Error('check-grant requires --action')
+      const check = bb.checkGrant({
+        action: values.action,
+        target: values.target,
+        scope: values.scope,
+      })
+      process.stdout.write(`${JSON.stringify({ ok: true, ...check })}\n`)
+      return
+    }
+    if (cmd === 'revoke-grant') {
+      if (!values.id) throw new Error('revoke-grant requires --id')
+      const revoked = bb.revokeGrant(values.id)
+      process.stdout.write(`${JSON.stringify({ ok: revoked, id: values.id })}\n`)
       return
     }
     throw new Error(`unknown blackboard subcommand: ${cmd}`)
