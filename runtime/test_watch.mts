@@ -485,7 +485,7 @@ test('watch-brands resolves Magpie harness/model icons and watch-tui renders spi
   assert.equal(displayWidth(h0[0]), 96)
   assert.equal(displayWidth(h0[1]), 96)
   assert.notDeepEqual(h0, h4, 'animated riff strip should move to the swing beat across ticks')
-  assert.deepEqual(buildRiffBeatBanner(96, 2, 0, true), buildRiffBeatBanner(96, 2, 12, true), 'riff strip loops every 12 steps')
+  assert.deepEqual(buildRiffBeatBanner(96, 2, 0, true), buildRiffBeatBanner(96, 2, 24, true), 'riff strip loops every 24 steps')
   assert.ok(h0.join('').includes('\x1b[38;2;240;180;66m') || h4.join('').includes('\x1b[38;2;168;122;44m'), 'brass accent bar missing')
   assert.deepEqual(buildRiffBeatBanner(84, 1, 0, false), buildRiffBeatBanner(84, 1, 5, false), 'static riff strip stays frozen across ticks')
 

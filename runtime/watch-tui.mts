@@ -513,18 +513,17 @@ export function buildRiffBeatBanner(cols: number, rowCount: 1 | 2, tick: number,
   const wDots = safeCols * 2
   const owner = Array.from({ length: hDots }, () => new Int8Array(wDots).fill(-1))
   const hit = Array.from({ length: hDots }, () => new Uint8Array(wDots))
-  const baseHeight = rowCount === 2 ? 3 : 1
+  const heights = rowCount === 2 ? ([4, 6, 3, 7] as const) : ([2, 3, 1, 4] as const)
 
   for (let p = 0, start = 2; start + 14 <= wDots; p++, start += RIFF_PHRASE_DOTS) {
     const step = tick - p * RIFF_PHRASE_DELAY
     for (let b = 0; b < RIFF_BARS.length; b++) {
       const x0 = start + b * 4
-      const height = baseHeight + b
+      const height = heights[b] ?? 3
       const top = hDots - height
       const lift = animate ? riffLift(b, step) : 0
       const up = Math.min(Math.max(0, lift), top)
-      const squash = lift < 0 && height > 1 ? 1 : 0
-      for (let r = squash; r < height; r++) {
+      for (let r = 0; r < height; r++) {
         const y = top + r - up
         for (let x = x0; x < x0 + 2 && x < wDots; x++) {
           owner[y][x] = b

@@ -1,13 +1,14 @@
 import { fileURLToPath } from 'node:url'
 
 /**
- * riff mark: one pixel map and one swing beat, shared by the README SVG,
- * the Watch Web brand canvas and the Watch TUI strip.
+ * riff mark: one pixel map and jazz-inspired syncopated phrases, shared by
+ * the README SVG, the Watch Web brand canvas, and the Watch TUI strip.
  *
- * The beat runs on a 12-step triplet grid (two swung beats). Hits land on
- * steps 0, 4, 6 and 10, so gaps alternate long-short like swung eighths.
- * A lift > 0 raises a bar by that many pixels; -1 drops its top row for one
- * step (the landing squash). Bar 3 is the brass accent and throws a spark.
+ * The four bars sit at a staggered melodic contour (mid, high, low, brass
+ * accent) rather than a monotonic staircase. Motion runs as a 24-step
+ * two-phrase syncopated loop mixing solo hits, two-bar comping chords, rests,
+ * and a brass turnaround. Each bar's top pixel row (row 0) separates upward
+ * under inertia when the body drops, then settles back down.
  */
 
 export const RIFF_COLORS = {
@@ -17,8 +18,8 @@ export const RIFF_COLORS = {
 } as const
 
 export const RIFF_GRID = 28
-export const RIFF_STEPS = 12
-export const RIFF_STEP_MS = 150
+export const RIFF_STEPS = 24
+export const RIFF_STEP_MS = 140
 
 /** Rows top to bottom as inclusive [start, end] columns: the ratchet notch. */
 export const RIFF_BAR_SHAPE: ReadonlyArray<readonly [number, number]> = [
@@ -36,30 +37,79 @@ export const RIFF_BAR_SHAPE: ReadonlyArray<readonly [number, number]> = [
 
 export type RiffBar = { x: number; bottom: number; accent: boolean }
 
-export const RIFF_BARS: readonly RiffBar[] = [0, 1, 2, 3].map(i => ({
+/** Staggered jazz contour: mid (20), high (16), low bass (22), brass peak (15). */
+const BAR_BOTTOMS = [20, 16, 22, 15] as const
+
+export const RIFF_BARS: readonly RiffBar[] = BAR_BOTTOMS.map((bottom, i) => ({
   x: 3 + i * 6,
-  bottom: 21 - i * 2,
+  bottom,
   accent: i === 3,
 }))
 
-export const RIFF_BEAT: ReadonlyArray<readonly number[]> = [
-  [2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  [0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0],
-  [0, 0, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0],
-  [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 2],
+/**
+ * Three 12-step jazz phrases (bar x 12 steps).
+ * Watch Web improvises by rotating/shuffling across these phrases each measure;
+ * the README SVG chains Phrase 0 + Phrase 1 into a 24-step loop.
+ */
+export const RIFF_PHRASES: ReadonlyArray<ReadonlyArray<readonly number[]>> = [
+  // Phrase 0: Syncopated bass pickup -> ghost -> high/brass dyad -> offbeat -> brass solo
+  [
+    [0, 0, 1, 0, 0, 0, 0, 0, 2, 1, 0, 0],
+    [0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0],
+    [2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 3, 2],
+  ],
+  // Phrase 1: Breath rest -> reverse run (high -> bass) -> low dyad -> brass chord hit
+  [
+    [0, 0, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0],
+    [0, 0, 2, 1, 0, 0, 0, 0, 2, 1, 0, 0],
+    [0, 0, 0, 0, 2, 1, 1, 0, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0, 0, 3, 2, 1, 0],
+  ],
+  // Phrase 2: Call-and-response comping (0+3 chord -> 1+2 answer -> staggered roll)
+  [
+    [2, 1, 0, 0, 0, 0, 0, 0, 2, 1, 0, 0],
+    [0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 2, 1],
+    [0, 0, 0, 0, 2, 1, 0, 0, 1, 0, 0, 0],
+    [2, 1, 0, 0, 0, 0, 3, 2, 1, 0, 0, 0],
+  ],
 ]
 
+/** Default 24-step two-phrase loop used by the README SVG and TUI strip. */
+export const RIFF_BEAT: ReadonlyArray<readonly number[]> = RIFF_BARS.map((_, b) => [
+  ...RIFF_PHRASES[0][b],
+  ...RIFF_PHRASES[1][b],
+])
+
 /**
- * Extra upward lift (in cells) of each bar's top pixel row (row 0) relative to
- * its body. As a bar drops from a hit, inertia holds the top row 1 cell above
- * the body before it settles back down.
+ * Derive top-row inertia separation (extra cells above the body) from any
+ * cyclic lift track. The cap rises with the body, holds for 1 step when the
+ * body starts falling, then drops 1 cell per step until it rejoins the body.
  */
-export const RIFF_CAP_GAP: ReadonlyArray<readonly number[]> = [
-  [0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  [0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0],
-  [0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0],
-  [1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
-]
+export function computeCapGapTrack(beat: readonly number[]): number[] {
+  const n = beat.length
+  const cap = new Array<number>(n).fill(0)
+  let prevCap = 0
+  let held = false
+  // Run two full cycles so wrap-around inertia at step 0 is seamless.
+  for (let pass = 0; pass < 2; pass++) {
+    for (let s = 0; s < n; s++) {
+      const body = Math.max(0, beat[s] ?? 0)
+      if (body >= prevCap) {
+        prevCap = body
+        held = body > 0
+      } else if (held) {
+        held = false
+      } else {
+        prevCap = Math.max(body, prevCap - 1)
+      }
+      cap[s] = prevCap - body
+    }
+  }
+  return cap
+}
+
+export const RIFF_CAP_GAP: ReadonlyArray<readonly number[]> = RIFF_BEAT.map(computeCapGapTrack)
 
 export type RiffPixel = { x: number; y: number; bar: number; row: number }
 
@@ -93,6 +143,7 @@ export function riffMarkClientData(): Record<string, unknown> {
     bars: RIFF_BARS,
     beat: RIFF_BEAT,
     capGap: RIFF_CAP_GAP,
+    phrases: RIFF_PHRASES,
   }
 }
 

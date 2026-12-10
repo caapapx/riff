@@ -6,6 +6,7 @@ import {
   RIFF_BARS,
   RIFF_BEAT,
   RIFF_CAP_GAP,
+  RIFF_PHRASES,
   RIFF_STEPS,
   buildRiffMarkSvg,
   riffLift,
@@ -26,17 +27,23 @@ test('riff mark keeps the four notched bars on the 28-cell grid', () => {
   assert.equal(keys.size, pixels.length, 'bars must not overlap')
 })
 
-test('swing beat hits land long-short on the triplet grid', () => {
-  const hits = RIFF_BEAT.map(beat => beat.findIndex((lift, s) => lift > 0 && (beat[(s + RIFF_STEPS - 1) % RIFF_STEPS] ?? 0) <= 0))
-  assert.deepEqual(hits, [0, 4, 6, 10])
-  const gaps = hits.map((h, i) => ((hits[(i + 1) % hits.length] - h) + RIFF_STEPS) % RIFF_STEPS)
-  assert.deepEqual(gaps, [4, 2, 4, 2], 'swung eighths alternate long and short')
+test('jazz contour is staggered and phrases mix chords, syncopation, and inertia', () => {
+  const bottoms = RIFF_BARS.map(b => b.bottom)
+  const isMonotonic = bottoms.every((v, i) => i === 0 || v <= bottoms[i - 1])
+  assert.equal(isMonotonic, false, 'bar heights should be staggered, not a monotonic staircase')
+  assert.ok(RIFF_PHRASES.length >= 3, 'multiple jazz phrases available for improvisation')
+  let chordSteps = 0
+  for (let s = 0; s < RIFF_STEPS; s++) {
+    const active = RIFF_BEAT.filter(track => track[s] > 0).length
+    if (active >= 2) chordSteps++
+  }
+  assert.ok(chordSteps >= 2, 'phrases include multi-bar comping chords')
   assert.equal(Math.max(...RIFF_BEAT[3]), 3, 'brass accent jumps highest')
   for (let b = 0; b < RIFF_BARS.length; b++) {
     assert.ok(RIFF_CAP_GAP[b].some(g => g > 0), `bar ${b} top row separates on inertia`)
   }
-  assert.equal(riffLift(0, 12), riffLift(0, 0), 'beat loops every 12 steps')
-  assert.equal(riffLift(0, -12), riffLift(0, 0), 'negative ticks wrap')
+  assert.equal(riffLift(0, RIFF_STEPS), riffLift(0, 0), 'beat loops every 24 steps')
+  assert.equal(riffLift(0, -RIFF_STEPS), riffLift(0, 0), 'negative ticks wrap')
 })
 
 test('README logo asset is the generated animated pixel mark', () => {

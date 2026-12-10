@@ -282,22 +282,28 @@ export const WATCH_WEB_CLIENT_JS = String.raw`(() => {
     };
   }
 
-  // ── riff mark: pixel bars on the shared swing beat ─────────────────────
-  // Idle: the swing loop. Hover: double time. Click: an accent hit that lifts
-  // every bar and throws the brass spark. Reduced motion holds the rest pose.
+  // ── riff mark: improvised jazz phrases with top-row inertia ─────────────
+  // Idle: improvises across phrase pool each measure. Hover: double time.
+  // Click: chord hit with inertia pop. Reduced motion holds the rest pose.
   const RIFF = window.__RIFF_MARK__ || null;
   const markCanvas = document.getElementById('brand-mark');
   const markCtx = markCanvas && RIFF ? markCanvas.getContext('2d') : null;
   const markCell = markCanvas && RIFF ? markCanvas.width / RIFF.grid : 1;
   let markPhase = 0;
   let markLast = 0;
+  let markLastStep = -1;
+  let markPhraseIdx = 0;
+  let markCapState = RIFF ? RIFF.bars.map(() => ({ cap: 0, held: false })) : [];
   let markHover = false;
   let markAccentUntil = 0;
   if (markCanvas && RIFF) {
     markCanvas.addEventListener('pointerenter', () => { markHover = true; });
     markCanvas.addEventListener('pointerleave', () => { markHover = false; });
     markCanvas.addEventListener('click', () => {
-      markAccentUntil = performance.now() + RIFF.stepMs * 6;
+      markAccentUntil = performance.now() + RIFF.stepMs * 4;
+      if (RIFF.phrases && RIFF.phrases.length > 1) {
+        markPhraseIdx = (markPhraseIdx + 1 + Math.floor(Math.random() * (RIFF.phrases.length - 1))) % RIFF.phrases.length;
+      }
       if (reduceMotionQuery.matches) drawRiffMark();
     });
   }
@@ -306,17 +312,39 @@ export const WATCH_WEB_CLIENT_JS = String.raw`(() => {
     if (!markCtx) return;
     const now = performance.now();
     const still = reduceMotionQuery.matches;
+    const phrases = RIFF.phrases && RIFF.phrases.length ? RIFF.phrases : [RIFF.beat];
+    const phraseLen = phrases[0][0].length;
     if (!still && markLast) markPhase += (now - markLast) / (RIFF.stepMs / (markHover ? 2 : 1));
     markLast = now;
-    const step = still ? -1 : ((Math.floor(markPhase) % RIFF.steps) + RIFF.steps) % RIFF.steps;
+    const rawStep = still ? -1 : Math.floor(markPhase);
+    const step = rawStep < 0 ? -1 : ((rawStep % phraseLen) + phraseLen) % phraseLen;
+    if (!still && rawStep !== markLastStep) {
+      if (markLastStep >= 0 && Math.floor(rawStep / phraseLen) !== Math.floor(markLastStep / phraseLen) && phrases.length > 1) {
+        markPhraseIdx = (markPhraseIdx + 1 + Math.floor(Math.random() * (phrases.length - 1))) % phrases.length;
+      }
+      markLastStep = rawStep;
+      const curPhrase = phrases[markPhraseIdx];
+      RIFF.bars.forEach((_, b) => {
+        const body = Math.max(0, curPhrase[b][step] || 0);
+        const st = markCapState[b];
+        if (body >= st.cap) {
+          st.cap = body;
+          st.held = body > 0;
+        } else if (st.held) {
+          st.held = false;
+        } else {
+          st.cap = Math.max(body, st.cap - 1);
+        }
+      });
+    }
     const accent = now < markAccentUntil;
     const c = markCell;
+    const curPhrase = phrases[markPhraseIdx];
     markCtx.clearRect(0, 0, markCanvas.width, markCanvas.height);
     RIFF.bars.forEach((bar, b) => {
-      const base = step < 0 ? 0 : RIFF.beat[b][step];
-      const baseGap = step < 0 ? 0 : (RIFF.capGap ? RIFF.capGap[b][step] : 0);
+      const base = step < 0 ? 0 : (curPhrase[b][step] || 0);
       const lift = accent ? Math.max(base, 0) + 1 : base;
-      const capGap = accent ? 1 : baseGap;
+      const capGap = accent ? 1 : (step < 0 ? 0 : Math.max(0, markCapState[b].cap - Math.max(0, base)));
       const up = Math.max(0, lift);
       const top = bar.bottom - RIFF.shape.length + 1;
       markCtx.fillStyle = bar.accent ? RIFF.colors.brass : RIFF.colors.ivory;
