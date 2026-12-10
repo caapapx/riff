@@ -43,21 +43,9 @@
 
 ## 工作方式
 
-```mermaid
-flowchart LR
-  IN["一句话 · 草图 · 仓库"] --> INT["intake 与 dials<br/>.rsi/intent.json · .rsi/dials.json"]
-  INT --> LOOP
-
-  subgraph LOOP["外环执行 (./rsi)"]
-    AP["autopilot<br/>有界自推进"] --> DR["driver<br/>git worktree + Seatbelt + 锁保护"]
-    DR --> JG["judge 与 ratchet<br/>确定性门禁 + 保留 / 回滚"]
-    JG --> MEM["memory<br/>程序性补丁 + 品味记忆"]
-    JG --> IB["inbox<br/>异步决策与 Best-of-K 选型"]
-  end
-
-  HK["hook（可选）"] -.-> AP
-  OBS["watch（TUI 与 Web）"] -.-> LOOP
-```
+<p align="center">
+  <img src="assets/architecture.svg" width="100%" alt="riff 外环像素架构图：intake 与 dials 驱动 autopilot、Seatbelt worktree 隔离执行、代码判决与 ratchet 棘轮、双层 memory、异步 inbox、可选 hook 与旁路 watch" />
+</p>
 
 1. **先隔离，再信任。** 每次候选改动都在一次性 Git worktree 与 macOS `sandbox-exec`（Seatbelt）沙箱中执行。`ImmutableLockGuard` 会校验 `.rsi/lock.json` 与测试文件的哈希，越权改动直接回滚。
 2. **模型观测，代码判决。** 构建、单测、held-out 与 diff 干净度等硬指标，配合结构化观测分，由确定性规则表与一票否决项做最终裁决。
@@ -111,10 +99,11 @@ python3 -B -m unittest discover -s runtime -p 'test_*.py'
 python3 -B -m unittest discover -s scripts/RSI -p 'test_*.py'
 ```
 
-动态像素 Logo 由 [`runtime/riff-mark.mts`](runtime/riff-mark.mts) 生成，修改后重新导出 SVG：
+动态像素 Logo 与架构图分别由 [`runtime/riff-mark.mts`](runtime/riff-mark.mts) 和 [`runtime/riff-arch.mts`](runtime/riff-arch.mts) 生成，修改后重新导出 SVG：
 
 ```bash
 node runtime/riff-mark.mts svg > assets/logo.svg
+node runtime/riff-arch.mts > assets/architecture.svg
 ```
 
 </details>

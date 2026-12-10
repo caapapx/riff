@@ -72,6 +72,7 @@
   "runtime/watch-ai.mts",
   "runtime/dsh-plugin.mts",
   "runtime/riff-mark.mts",
+  "runtime/riff-arch.mts",
   "runtime/watch-tui.mts",
   "runtime/watch-magpie.mts",
   "runtime/watch-web-styles.mts",

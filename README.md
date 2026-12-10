@@ -43,21 +43,9 @@ Watch the run from outside the agent's context window:
 
 ## How It Works
 
-```mermaid
-flowchart LR
-  IN["Prompt · Sketch · Repo"] --> INT["intake & dials<br/>.rsi/intent.json · .rsi/dials.json"]
-  INT --> LOOP
-
-  subgraph LOOP["Outer Loop (./rsi)"]
-    AP["autopilot<br/>bounded auto-advance"] --> DR["driver<br/>git worktree + Seatbelt + lock guard"]
-    DR --> JG["judge & ratchet<br/>deterministic gates + keep / revert"]
-    JG --> MEM["memory<br/>procedural patches + taste"]
-    JG --> IB["inbox<br/>async decisions & Best-of-K"]
-  end
-
-  HK["hook (optional)"] -.-> AP
-  OBS["watch (TUI & Web)"] -.-> LOOP
-```
+<p align="center">
+  <img src="assets/architecture.svg" width="100%" alt="riff outer-loop pixel architecture: intake and dials feed autopilot, isolated Seatbelt worktree driver, code-enforced judge and ratchet, dual-layer memory, async inbox, optional hooks, and out-of-band watch" />
+</p>
 
 1. **Isolation before trust.** Every candidate runs in a disposable Git worktree under macOS `sandbox-exec` (Seatbelt). `ImmutableLockGuard` hashes protected files (`.rsi/lock.json`, tests) and rolls back drift.
 2. **Code makes the verdict.** Hard metrics (build, tests, held-out gates, clean diff scope) combine with structured observations under deterministic veto rules. Models observe; code decides.
@@ -111,10 +99,11 @@ python3 -B -m unittest discover -s runtime -p 'test_*.py'
 python3 -B -m unittest discover -s scripts/RSI -p 'test_*.py'
 ```
 
-The animated pixel logo is generated from [`runtime/riff-mark.mts`](runtime/riff-mark.mts). Regenerate after edits:
+The animated pixel logo and architecture diagram are generated from [`runtime/riff-mark.mts`](runtime/riff-mark.mts) and [`runtime/riff-arch.mts`](runtime/riff-arch.mts). Regenerate after edits:
 
 ```bash
 node runtime/riff-mark.mts svg > assets/logo.svg
+node runtime/riff-arch.mts > assets/architecture.svg
 ```
 
 </details>

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { buildRiffArchitectureSvg } from './riff-arch.mts'
 import {
   RIFF_BARS,
   RIFF_BEAT,
@@ -54,4 +55,12 @@ test('Watch Web ships the riff mark data and canvas instead of the helix', () =>
   assert.deepEqual(JSON.parse(json[1]), JSON.parse(JSON.stringify(riffMarkClientData())))
   assert.match(html, /function drawRiffMark\(\)/)
   assert.match(html, /pointerenter/)
+})
+
+test('README architecture asset matches generated animated pixel SVG', () => {
+  const asset = readFileSync(new URL('../assets/architecture.svg', import.meta.url), 'utf8')
+  assert.equal(asset, buildRiffArchitectureSvg(), 'run: node runtime/riff-arch.mts > assets/architecture.svg')
+  assert.match(asset, /@keyframes pApDr/)
+  assert.match(asset, /prefers-reduced-motion/)
+  assert.match(asset, /RIFF \/\/ OUTER-LOOP ARCHITECTURE/)
 })
