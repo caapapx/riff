@@ -314,24 +314,20 @@ export const WATCH_WEB_CLIENT_JS = String.raw`(() => {
     markCtx.clearRect(0, 0, markCanvas.width, markCanvas.height);
     RIFF.bars.forEach((bar, b) => {
       const base = step < 0 ? 0 : RIFF.beat[b][step];
+      const baseGap = step < 0 ? 0 : (RIFF.capGap ? RIFF.capGap[b][step] : 0);
       const lift = accent ? Math.max(base, 0) + 1 : base;
+      const capGap = accent ? 1 : baseGap;
       const up = Math.max(0, lift);
       const top = bar.bottom - RIFF.shape.length + 1;
       markCtx.fillStyle = bar.accent ? RIFF.colors.brass : RIFF.colors.ivory;
-      markCtx.globalAlpha = lift > 0 ? 1 : 0.88;
+      markCtx.globalAlpha = lift > 0 || capGap > 0 ? 1 : 0.88;
       RIFF.shape.forEach((span, row) => {
-        if (row === 0 && lift < 0) return;
+        const extra = row === 0 ? capGap : 0;
         for (let x = span[0]; x <= span[1]; x++) {
-          markCtx.fillRect((bar.x + x) * c, (top + row - up) * c, c, c);
+          markCtx.fillRect((bar.x + x) * c, (top + row - up - extra) * c, c, c);
         }
       });
     });
-    const spark = accent ? { dy: 5, alpha: 1 } : RIFF.spark.find(k => k.step === step);
-    if (spark) {
-      markCtx.globalAlpha = spark.alpha;
-      markCtx.fillStyle = RIFF.colors.brass;
-      markCtx.fillRect(RIFF.sparkOrigin.x * c, (RIFF.sparkOrigin.y - spark.dy) * c, c, c);
-    }
     markCtx.globalAlpha = 1;
   }
 

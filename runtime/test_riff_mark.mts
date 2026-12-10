@@ -5,6 +5,7 @@ import { buildRiffArchitectureSvg } from './riff-arch.mts'
 import {
   RIFF_BARS,
   RIFF_BEAT,
+  RIFF_CAP_GAP,
   RIFF_STEPS,
   buildRiffMarkSvg,
   riffLift,
@@ -31,6 +32,9 @@ test('swing beat hits land long-short on the triplet grid', () => {
   const gaps = hits.map((h, i) => ((hits[(i + 1) % hits.length] - h) + RIFF_STEPS) % RIFF_STEPS)
   assert.deepEqual(gaps, [4, 2, 4, 2], 'swung eighths alternate long and short')
   assert.equal(Math.max(...RIFF_BEAT[3]), 3, 'brass accent jumps highest')
+  for (let b = 0; b < RIFF_BARS.length; b++) {
+    assert.ok(RIFF_CAP_GAP[b].some(g => g > 0), `bar ${b} top row separates on inertia`)
+  }
   assert.equal(riffLift(0, 12), riffLift(0, 0), 'beat loops every 12 steps')
   assert.equal(riffLift(0, -12), riffLift(0, 0), 'negative ticks wrap')
 })
@@ -39,6 +43,8 @@ test('README logo asset is the generated animated pixel mark', () => {
   const asset = readFileSync(new URL('../assets/logo.svg', import.meta.url), 'utf8')
   assert.equal(asset, buildRiffMarkSvg({ animated: true }), 'run: node runtime/riff-mark.mts svg > assets/logo.svg')
   assert.match(asset, /@keyframes b3/)
+  assert.match(asset, /@keyframes t3/)
+  assert.doesNotMatch(asset, /@keyframes sp/, 'no stray floating spark dot')
   assert.match(asset, /prefers-reduced-motion/)
   const still = buildRiffMarkSvg({ animated: false })
   assert.doesNotMatch(still, /@keyframes|<style>/)

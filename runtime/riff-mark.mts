@@ -43,24 +43,23 @@ export const RIFF_BARS: readonly RiffBar[] = [0, 1, 2, 3].map(i => ({
 }))
 
 export const RIFF_BEAT: ReadonlyArray<readonly number[]> = [
-  [2, 1, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0],
-  [0, 0, 0, 0, 2, 1, 0, -1, 0, 0, 0, 0],
-  [0, 0, 0, 0, 0, 0, 2, 1, 0, -1, 0, 0],
-  [1, 0, -1, 0, 0, 0, 0, 0, 0, 0, 3, 2],
+  [2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  [0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0],
+  [0, 0, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0],
+  [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 2],
 ]
 
-/** Spark over the brass bar: step, cells above its resting top row, opacity. */
-export const RIFF_SPARK: ReadonlyArray<{ step: number; dy: number; alpha: number }> = [
-  { step: 10, dy: 4, alpha: 1 },
-  { step: 11, dy: 5, alpha: 0.6 },
-  { step: 0, dy: 5, alpha: 0.25 },
+/**
+ * Extra upward lift (in cells) of each bar's top pixel row (row 0) relative to
+ * its body. As a bar drops from a hit, inertia holds the top row 1 cell above
+ * the body before it settles back down.
+ */
+export const RIFF_CAP_GAP: ReadonlyArray<readonly number[]> = [
+  [0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  [0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0],
+  [0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0],
+  [1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
 ]
-
-/** Spark column and resting row: one cell into the brass bar's upper part. */
-export function riffSparkOrigin(): { x: number; y: number } {
-  const brass = RIFF_BARS[3]
-  return { x: brass.x + 1, y: brass.bottom - RIFF_BAR_SHAPE.length + 1 }
-}
 
 export type RiffPixel = { x: number; y: number; bar: number; row: number }
 
@@ -93,8 +92,7 @@ export function riffMarkClientData(): Record<string, unknown> {
     shape: RIFF_BAR_SHAPE,
     bars: RIFF_BARS,
     beat: RIFF_BEAT,
-    spark: RIFF_SPARK,
-    sparkOrigin: riffSparkOrigin(),
+    capGap: RIFF_CAP_GAP,
   }
 }
 
@@ -120,18 +118,14 @@ export function buildRiffMarkSvg(opts: RiffSvgOptions = {}): string {
 
   const css: string[] = []
   if (animated) {
-    css.push(`.b,.t,.s{animation:${loop} step-end infinite}`)
+    css.push(`.b,.t{animation:${loop} step-end infinite}`)
     RIFF_BEAT.forEach((beat, b) => {
+      const capGap = RIFF_CAP_GAP[b]
       css.push(keyframes(`b${b}`, beat.map(l => `transform:translateY(${-Math.max(0, l) * cell}px)`)))
-      css.push(keyframes(`t${b}`, beat.map(l => `opacity:${l < 0 ? 0 : 1}`)))
+      css.push(keyframes(`t${b}`, capGap.map(g => `transform:translateY(${-Math.max(0, g) * cell}px)`)))
       css.push(`.b${b}{animation-name:b${b}}.t${b}{animation-name:t${b}}`)
     })
-    const spark = Array.from({ length: RIFF_STEPS }, (_, s) => {
-      const hit = RIFF_SPARK.find(k => k.step === s)
-      return hit ? `opacity:${hit.alpha};transform:translateY(${-hit.dy * cell}px)` : 'opacity:0;transform:translateY(0px)'
-    })
-    css.push(keyframes('sp', spark), '.s{animation-name:sp}')
-    css.push('@media (prefers-reduced-motion:reduce){.b,.t,.s{animation:none}.s{opacity:0}}')
+    css.push('@media (prefers-reduced-motion:reduce){.b,.t{animation:none}}')
   }
 
   const rect = (p: { x: number; y: number }, fill: string) =>
@@ -145,8 +139,6 @@ export function buildRiffMarkSvg(opts: RiffSvgOptions = {}): string {
     return `<g class="b b${b}"><g class="t t${b}">${top}</g>${rest}</g>`
   }).join('')
 
-  const sparkPixel = riffSparkOrigin()
-  const spark = animated ? `<g class="s" opacity="0">${rect(sparkPixel, RIFF_COLORS.brass)}</g>` : ''
   const style = css.length ? `<style>${css.join('')}</style>` : ''
 
   return [
@@ -154,7 +146,6 @@ export function buildRiffMarkSvg(opts: RiffSvgOptions = {}): string {
     style,
     `<rect width="${size}" height="${size}" rx="${cell * 5}" fill="${RIFF_COLORS.ink}"/>`,
     groups,
-    spark,
     '</svg>',
     '',
   ].join('\n')
