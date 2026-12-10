@@ -583,6 +583,7 @@ async function run(): Promise<void> {
     const handle = await startWatchWebServer({
       host: '127.0.0.1',
       port: Number.isFinite(webPort) && webPort >= 0 ? webPort : 9088,
+      repoRoot: root,
       getState: buildWebState,
       onAction: async (req) => {
         const action: string = req.action

@@ -5,6 +5,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { gateConfig } from './eval.mts'
+import type { ExecutionDials, RigorLevel } from './dials.mts'
 import { extractModelFamily } from './orchestrator.mts'
 import { normalizeRepoPath, parseHostTranscriptLine, scanHostsForRepo } from './watch-hosts.mts'
 import type { HostKind, MultiHostScanResult, ScanHostsOptions } from './watch-hosts.mts'
@@ -529,6 +530,8 @@ export type RatchetOptions = {
   allowWeakProposer?: boolean
   maxRejectedBufferSize?: number
   budget?: Partial<AnnealedBudgetConfig>
+  dials?: Partial<ExecutionDials>
+  rigor?: RigorLevel
 }
 
 export type RatchetCandidateInput = {
@@ -557,6 +560,8 @@ export type RatchetCandidateInput = {
   heldOutEvalId?: string
   devCases?: string[]
   heldOutCases?: string[]
+  dials?: Partial<ExecutionDials>
+  rigor?: RigorLevel
 }
 
 export type AblationInput = {
@@ -671,11 +676,15 @@ export class BehavioralRatchet {
   #allowWeakProposer: boolean
   #maxRejectedBufferSize: number
   #rejectedSet: Set<string>
+  #dials?: Partial<ExecutionDials>
+  #rigor?: RigorLevel
 
   constructor(options: RatchetOptions = {}) {
     this.#statePath = options.statePath ? resolve(options.statePath) : undefined
     this.#allowWeakProposer = options.allowWeakProposer ?? false
     this.#maxRejectedBufferSize = Math.max(10, options.maxRejectedBufferSize ?? 500)
+    this.#dials = options.dials ? { ...options.dials } : undefined
+    this.#rigor = options.rigor
 
     const loaded = this.#statePath && existsSync(this.#statePath) ? BehavioralRatchet.#readStateFile(this.#statePath) : null
     const budget: AnnealedBudgetConfig = {
@@ -824,12 +833,28 @@ export class BehavioralRatchet {
     const candidateBytes =
       input.candidateBytes ?? (input.candidateContent !== undefined ? Buffer.byteLength(input.candidateContent, 'utf8') : NaN)
 
+    const effectiveDials = input.dials ?? this.#dials
+    const effectiveRigor = input.rigor ?? effectiveDials?.rigor ?? this.#rigor
+
     const diffParsed = typeof input.diff === 'string' && input.diff.length > 0 ? parseDiffStats(input.diff) : null
     const targetPaths = input.targetPaths ?? diffParsed?.targetPaths ?? []
     const changedFiles = input.changedFiles ?? diffParsed?.changedFiles ?? (targetPaths.length > 0 ? targetPaths.length : 0)
     const changedLines = input.changedLines ?? diffParsed?.changedLines ?? 0
     const round = input.round ?? this.#state.round
-    const budget = this.budgetForRound(round)
+    const baseBudget = this.budgetForRound(round)
+    const exploration =
+      effectiveDials?.exploration !== undefined && Number.isFinite(effectiveDials.exploration)
+        ? Math.max(0, Math.min(1, effectiveDials.exploration))
+        : 0
+    const scaledMaxChangedLines =
+      effectiveRigor === 'prototype'
+        ? Math.max(baseBudget.maxChangedLines, Math.floor(baseBudget.maxChangedLines * (1 + 0.5 * exploration)))
+        : baseBudget.maxChangedLines
+    const budget = {
+      round: baseBudget.round,
+      maxChangedFiles: baseBudget.maxChangedFiles,
+      maxChangedLines: scaledMaxChangedLines,
+    }
     const withinBudget = changedFiles <= budget.maxChangedFiles && changedLines <= budget.maxChangedLines
 
     const fingerprint = computePatchFingerprint(input, targetPaths)
@@ -888,26 +913,40 @@ export class BehavioralRatchet {
     }
 
     const scoreImproved = input.heldOutScore > baselineHeldOut
-    const tieWonByShorter = input.heldOutScore === baselineHeldOut && candidateBytes < baselineBytes
+    const rawTieWonByShorter = input.heldOutScore === baselineHeldOut && candidateBytes < baselineBytes
+    const tieWonByShorter = effectiveRigor === 'production' ? false : rawTieWonByShorter
     const tieBreakerPassed =
       (scoreImproved || tieWonByShorter) && invariantViolations.length === 0 && rewardHackingViolations.length === 0
 
     if (!(scoreImproved || tieWonByShorter)) {
       hardReasons.push('anti_bloat_tie_breaker_failed')
+      if (effectiveRigor === 'production' && rawTieWonByShorter) {
+        hardReasons.push('production_strict_improvement_required')
+      }
     }
 
     const proposerInfo = classifyProposerTier(input.proposerModel)
     const isCoreEdit = isCoreSelfEditTarget(targetPaths, input.isCoreEdit)
     const allowWeakProposer = input.allowWeakProposer ?? this.#allowWeakProposer
     const humanApproved = input.humanApproved ?? false
-    const proposerHeld = Boolean(proposerInfo.model && proposerInfo.isWeak && isCoreEdit && !allowWeakProposer && !humanApproved)
+    const productionWeakCoreDisallowed =
+      effectiveRigor === 'production' && Boolean(proposerInfo.model && proposerInfo.isWeak && isCoreEdit && !humanApproved)
+    if (productionWeakCoreDisallowed) {
+      hardReasons.push('weak_proposer_production_disallowed')
+    }
+    const proposerHeld =
+      !productionWeakCoreDisallowed &&
+      Boolean(proposerInfo.model && proposerInfo.isWeak && isCoreEdit && !allowWeakProposer && !humanApproved)
+    const advisorHold = effectiveDials?.autonomy === 0 && hardReasons.length === 0
 
-    const reasons = proposerHeld ? [...hardReasons, 'weak_proposer_hold'] : [...hardReasons]
+    const reasons = [...hardReasons]
+    if (proposerHeld) reasons.push('weak_proposer_hold')
+    if (advisorHold) reasons.push('autonomy_advisor_hold')
 
     let verdict: RatchetVerdict
     if (hardReasons.length > 0) {
       verdict = 'revert'
-    } else if (proposerHeld) {
+    } else if (proposerHeld || advisorHold) {
       verdict = 'hold'
     } else {
       verdict = 'keep'

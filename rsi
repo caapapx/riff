@@ -95,6 +95,10 @@ def main():
     sub.add_parser('autopilot', help='run outer-loop discovery, worktree dispatch, ratchet, and inbox wakeup')
     sub.add_parser('profile', help='manage self-learning RSI delivery profiles and human-gated promotion proposals')
     sub.add_parser('github-replay', help='run offline anti-leakage GitHub PR/commit replay extraction and Pareto evaluation')
+    sub.add_parser('hook', help='thin optional host hook adapter backed by SharedBlackboard and wakeup signals')
+    sub.add_parser('dials', help='inspect, update, or evaluate 6-dimensional ExecutionDials and EffectiveGate')
+    sub.add_parser('intake', help='compile multimodal inputs into IntentIR (.rsi/intent.json) and backlog (.rsi/backlog.json)')
+    sub.add_parser('judge', help='evaluate hard metrics and soft observations with deterministic vetoes')
     argv = sys.argv[1:]
     passthrough_cmds = {
         'watch': 'runtime/watch.mts',
@@ -107,6 +111,10 @@ def main():
         'autopilot': 'runtime/autopilot.mts',
         'profile': 'runtime/delivery-profile.mts',
         'github-replay': 'runtime/github-replay.mts',
+        'hook': 'runtime/hook.mts',
+        'dials': 'runtime/dials.mts',
+        'intake': 'runtime/intake.mts',
+        'judge': 'runtime/judge.mts',
     }
     pass_target = None
     pass_argv = None

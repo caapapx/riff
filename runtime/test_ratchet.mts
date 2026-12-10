@@ -482,3 +482,129 @@ test('ratchet.mts CLI subcommands emit valid JSON on stdout', () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('BehavioralRatchet dials & rigor modes (autonomy=0 advisor, rigor=production, rigor=prototype)', () => {
+  // 1. autonomy === 0 forces hold ONLY when hardReasons.length === 0
+  const advisorRatchet = new BehavioralRatchet({
+    baselineDev: 0.70,
+    baselineHeldOut: 0.70,
+    baselineBytes: 1000,
+    bareBaselineScore: 0.50,
+  })
+
+  const advisorHold = advisorRatchet.decide({
+    devScore: 0.85,
+    heldOutScore: 0.85,
+    candidateBytes: 900,
+    changedFiles: 1,
+    changedLines: 10,
+    targetPaths: ['src/app.mjs'],
+    diff: 'diff --git a/src/app.mjs b/src/app.mjs\n+clean improvement\n',
+    dials: { autonomy: 0, rigor: 'standard', exploration: 0.3 },
+  })
+  assert.equal(advisorHold.verdict, 'hold')
+  assert.equal(advisorHold.requiresHumanApproval, true)
+  assert.equal(advisorHold.accepted, false)
+  assert.ok(advisorHold.reasons.includes('autonomy_advisor_hold'))
+  assert.equal(advisorHold.state.baselineHeldOut, 0.70)
+
+  const advisorStillRevertsOnTamper = advisorRatchet.decide({
+    devScore: 0.90,
+    heldOutScore: 0.90,
+    candidateBytes: 900,
+    changedFiles: 1,
+    changedLines: 10,
+    targetPaths: ['src/app.mjs'],
+    rewardHackingViolations: ['mutated_test_assertions'],
+    diff: 'diff --git a/src/app.mjs b/src/app.mjs\n+tamper\n',
+    dials: { autonomy: 0, rigor: 'standard', exploration: 0.3 },
+  })
+  assert.equal(advisorStillRevertsOnTamper.verdict, 'revert')
+  assert.equal(advisorStillRevertsOnTamper.requiresHumanApproval, false)
+
+  // 2. rigor === 'production' enforces heldOutScore > baselineHeldOut and disallows weak-proposer core edits
+  const prodRatchet = new BehavioralRatchet({
+    baselineDev: 0.80,
+    baselineHeldOut: 0.80,
+    baselineBytes: 1000,
+    bareBaselineScore: 0.50,
+  })
+
+  const prodTieShorter = prodRatchet.decide({
+    devScore: 0.80,
+    heldOutScore: 0.80,
+    candidateBytes: 750,
+    changedFiles: 1,
+    changedLines: 8,
+    targetPaths: ['src/app.mjs'],
+    diff: 'diff --git a/src/app.mjs b/src/app.mjs\n+shorter tie\n',
+    rigor: 'production',
+  })
+  assert.equal(prodTieShorter.verdict, 'revert')
+  assert.ok(prodTieShorter.reasons.includes('anti_bloat_tie_breaker_failed'))
+  assert.ok(prodTieShorter.reasons.includes('production_strict_improvement_required'))
+
+  const prodWeakCore = prodRatchet.decide({
+    devScore: 0.90,
+    heldOutScore: 0.90,
+    candidateBytes: 900,
+    changedFiles: 1,
+    changedLines: 8,
+    targetPaths: ['runtime/orchestrator.mts'],
+    proposerModel: 'gpt-4o-mini',
+    allowWeakProposer: true,
+    diff: 'diff --git a/runtime/orchestrator.mts b/runtime/orchestrator.mts\n+weak core\n',
+    rigor: 'production',
+  })
+  assert.equal(prodWeakCore.verdict, 'revert')
+  assert.ok(prodWeakCore.reasons.includes('weak_proposer_production_disallowed'))
+
+  const prodPass = prodRatchet.decide({
+    devScore: 0.88,
+    heldOutScore: 0.86,
+    candidateBytes: 1100,
+    changedFiles: 1,
+    changedLines: 12,
+    targetPaths: ['runtime/orchestrator.mts'],
+    proposerModel: 'claude-opus-4-6',
+    diff: 'diff --git a/runtime/orchestrator.mts b/runtime/orchestrator.mts\n+strong core\n',
+    rigor: 'production',
+  })
+  assert.equal(prodPass.verdict, 'keep')
+
+  // 3. rigor === 'prototype' scales maxChangedLines by 1 + 0.5 * exploration
+  const protoRatchet = new BehavioralRatchet({
+    baselineDev: 0.60,
+    baselineHeldOut: 0.60,
+    baselineBytes: 1000,
+    bareBaselineScore: 0.40,
+    budget: { initialMaxChangedFiles: 4, initialMaxChangedLines: 100, annealFactor: 1 },
+  })
+  const standardOverflow = protoRatchet.decide({
+    devScore: 0.70,
+    heldOutScore: 0.70,
+    candidateBytes: 950,
+    changedFiles: 1,
+    changedLines: 130,
+    targetPaths: ['src/proto.mjs'],
+    diff: 'diff --git a/src/proto.mjs b/src/proto.mjs\n+standard overflow\n',
+    dials: { autonomy: 2, rigor: 'standard', exploration: 0.8 },
+  })
+  assert.equal(standardOverflow.verdict, 'revert')
+  assert.equal(standardOverflow.budget.maxChangedLines, 100)
+  assert.ok(standardOverflow.reasons.includes('annealed_budget_overflow'))
+
+  const protoAllowed = protoRatchet.decide({
+    devScore: 0.72,
+    heldOutScore: 0.72,
+    candidateBytes: 950,
+    changedFiles: 1,
+    changedLines: 130,
+    targetPaths: ['src/proto.mjs'],
+    diff: 'diff --git a/src/proto.mjs b/src/proto.mjs\n+prototype scaled\n',
+    dials: { autonomy: 2, rigor: 'prototype', exploration: 0.8 },
+  })
+  assert.equal(protoAllowed.verdict, 'keep')
+  assert.equal(protoAllowed.budget.maxChangedLines, 140)
+  assert.equal(protoAllowed.budget.withinBudget, true)
+})

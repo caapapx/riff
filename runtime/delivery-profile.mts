@@ -17,12 +17,14 @@ import {
   normalizeRepoProfile,
   profileBucketKey,
   validateRetroRecord,
+  type BlastRadius,
   type ChangeKind,
   type CiFailureClass,
   type DeliveryAction,
   type EnvironmentRole,
   type ExecutionMode,
   type HardRedline,
+  type HardRedlineContext,
   type ParetoMetrics,
   type RepoProfile,
   type RetroRecord,
@@ -88,6 +90,7 @@ export type BucketStats = {
   baseline_failures: number
   flaky_friction_events: number
   env_unreachable_events: number
+  harness_pipeline_faults: number
   infra_friction_count: number
   soak_regressions: number
   escapes: number
@@ -137,7 +140,7 @@ export type RecordedOutcome = {
   escape: boolean
   escape_severity: EscapeSeverity
   runtime_redlines: HardRedline[]
-  classification: 'regression' | 'infra_friction' | 'clean_pass' | 'neutral'
+  classification: 'regression' | 'infra_friction' | 'harness_fault' | 'clean_pass' | 'neutral'
   notes?: string
 }
 
@@ -198,6 +201,95 @@ export type ApproveProposalResult = {
   proposal: PromotionProposal
   bucket: BucketStats
   state: DeliveryProfileState
+}
+
+export type DialAutonomyLevel = 0 | 1 | 2 | 3
+
+export type ExecutionDialsLike = {
+  autonomy: number
+}
+
+export type DeliveryAutonomyGateContext = HardRedlineContext & {
+  blastRadius?: BlastRadius
+}
+
+export type EffectiveDeliveryAutonomyResult = {
+  effective_autonomy: DialAutonomyLevel
+  bucket_autonomy: DialAutonomyLevel
+  dial_autonomy: DialAutonomyLevel
+  hard_redlines: HardRedline[]
+  clamped: boolean
+  reason: string
+}
+
+export type AttributionOverallExperience = {
+  totalRuns: number
+  liveRuns: number
+  replayRuns: number
+  cleanPasses: number
+  regressions: number
+  infraFrictionRuns: number
+  harnessPipelineFaults: number
+  neutralRuns: number
+  firstPassRate: number
+  scopeCleanRate: number
+  totalFrictionEvents: number
+  totalTokenCost: number
+  totalWallMs: number
+  totalHumanInterrupts: number
+}
+
+export type AttributionCapabilitySummary = {
+  averageTrust: number
+  minTrust: number
+  evaluatedRuns: number
+  cleanPassRate: number
+  introducedFailures: number
+  soakRegressions: number
+  escapes: number
+  redlineViolations: number
+  circuitBreakerCount: number
+}
+
+export type AttributionBucketSummary = {
+  bucketKey: string
+  changeKind: ChangeKind
+  reversibility: ReversibilityLevel
+  autonomyTier: AutonomyTier
+  redlineLocked: boolean
+  totalRuns: number
+  cleanStreak: number
+  codeQualityTrust: number
+  introducedFailures: number
+  infraFrictionCount: number
+  harnessPipelineFaults: number
+  soakRegressions: number
+  escapes: number
+  redlineViolations: number
+}
+
+export type AttributionSeriesPoint = {
+  index: number
+  outcomeId: string
+  recordedAt: string
+  bucketKey: string
+  classification: RecordedOutcome['classification']
+  ciFailureClass?: CiFailureClass
+  capabilityTrust: number
+  experienceSuccessRate: number
+  capabilitySuccessRate: number
+  harnessFaultsCumulative: number
+  regressionsCumulative: number
+}
+
+export type AttributionSummary = {
+  file: string
+  schema: typeof DELIVERY_PROFILE_SCHEMA
+  updatedAt: string
+  overallExperience: AttributionOverallExperience
+  capability: AttributionCapabilitySummary
+  buckets: AttributionBucketSummary[]
+  series: AttributionSeriesPoint[]
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -309,6 +401,68 @@ export function effectiveAutonomyTier(
   return bucket.autonomy_tier
 }
 
+export function autonomyTierToDialLevel(tier: AutonomyTier): DialAutonomyLevel {
+  switch (tier) {
+    case 'human_required':
+      return 0
+    case 'supervised_local':
+      return 1
+    case 'canary_auto':
+      return 2
+    case 'pr_auto':
+      return 3
+  }
+}
+
+export function resolveEffectiveDeliveryAutonomy(
+  bucket: Pick<BucketStats, 'autonomy_tier' | 'redline_locked'>,
+  dialsLike: ExecutionDialsLike,
+  ctx: DeliveryAutonomyGateContext = {},
+): EffectiveDeliveryAutonomyResult {
+  const rawDial = Number.isFinite(dialsLike.autonomy) ? Math.floor(dialsLike.autonomy) : 0
+  const dialAutonomy = Math.max(0, Math.min(3, rawDial)) as DialAutonomyLevel
+  const bucketTier = effectiveAutonomyTier(bucket, ctx.environmentRole as EnvironmentRole | undefined)
+  const bucketAutonomy = autonomyTierToDialLevel(bucketTier)
+  const hardRedlines = isHardRedline(ctx)
+
+  let contextCap: DialAutonomyLevel = 3
+  let capReason = 'unrestricted'
+  if (bucket.redline_locked || hardRedlines.length > 0) {
+    contextCap = 0
+    capReason = 'hard_redline'
+  } else if (
+    ctx.reversibility === 'stateful_migration' ||
+    ctx.blastRadius === 'control_plane_infra' ||
+    ctx.blastRadius === 'public_api'
+  ) {
+    contextCap = 1
+    capReason = 'high_blast_or_migration'
+  } else if (ctx.blastRadius === 'cross_module' || ctx.changeKind === 'schema_api') {
+    contextCap = 2
+    capReason = 'cross_module_or_schema_cap'
+  }
+
+  const effective = Math.min(bucketAutonomy, dialAutonomy, contextCap) as DialAutonomyLevel
+  const clamped = effective < dialAutonomy
+  const reason =
+    contextCap === 0
+      ? `hard_redline:${hardRedlines.join(',') || 'bucket_locked'}`
+      : effective === bucketAutonomy && bucketAutonomy < dialAutonomy
+        ? `bucket_tier_cap:${bucketTier}`
+        : clamped
+          ? capReason
+          : 'within_autonomy_gate'
+
+  return {
+    effective_autonomy: effective,
+    bucket_autonomy: bucketAutonomy,
+    dial_autonomy: dialAutonomy,
+    hard_redlines: hardRedlines,
+    clamped,
+    reason,
+  }
+}
+
 function createInitialBucket(
   repoProfile: RepoProfile,
   changeKind: ChangeKind,
@@ -335,6 +489,7 @@ function createInitialBucket(
     baseline_failures: 0,
     flaky_friction_events: 0,
     env_unreachable_events: 0,
+    harness_pipeline_faults: 0,
     infra_friction_count: 0,
     soak_regressions: 0,
     escapes: 0,
@@ -352,6 +507,9 @@ function enforceBucketRedlineInvariants(bucket: BucketStats): BucketStats {
   const reversibility = assertChoice(bucket.reversibility, REVERSIBILITY_LEVELS, 'bucket.reversibility')
   const hardRedlines = isHardRedline({ changeKind, reversibility })
   const redlineLocked = hardRedlines.length > 0
+  const rawFaults = (bucket as Partial<BucketStats>).harness_pipeline_faults
+  const harnessPipelineFaults =
+    typeof rawFaults === 'number' && Number.isFinite(rawFaults) && rawFaults >= 0 ? rawFaults : 0
   return {
     ...bucket,
     bucket_key: profileBucketKey(normalizedProfile, changeKind, reversibility),
@@ -360,6 +518,7 @@ function enforceBucketRedlineInvariants(bucket: BucketStats): BucketStats {
     reversibility,
     hard_redlines: hardRedlines,
     redline_locked: redlineLocked,
+    harness_pipeline_faults: harnessPipelineFaults,
     autonomy_tier: redlineLocked
       ? 'human_required'
       : assertChoice(bucket.autonomy_tier, AUTONOMY_TIERS, 'bucket.autonomy_tier'),
@@ -596,6 +755,11 @@ export class DeliveryProfileStore {
         new_tier: bucket.autonomy_tier,
       }
       state.circuit_breakers.push(circuitBreaker)
+    } else if (ciFailureClass === 'harness_pipeline_fault') {
+      classification = 'harness_fault'
+      bucket.harness_pipeline_faults += 1
+      bucket.infra_friction_count += 1
+      // Deliberately preserve autonomy_tier, clean_streak, and code_quality_trust on harness pipeline faults.
     } else if (
       ciFailureClass === 'flaky_test' ||
       ciFailureClass === 'env_unreachable' ||
@@ -838,6 +1002,154 @@ export class DeliveryProfileStore {
       buckets,
       pending_proposals: pendingProposals,
       circuit_breakers: breakers,
+    }
+  }
+
+  attributionSummary(): AttributionSummary {
+    const state = this.load()
+    const sortedBuckets = Object.values(state.buckets).sort((a, b) =>
+      a.bucket_key.localeCompare(b.bucket_key),
+    )
+
+    let totalRuns = 0
+    let liveRuns = 0
+    let replayRuns = 0
+    let firstPassCount = 0
+    let scopeCleanCount = 0
+    let totalFrictionEvents = 0
+    let totalTokenCost = 0
+    let totalWallMs = 0
+    let totalHumanInterrupts = 0
+    let introducedFailures = 0
+    let soakRegressions = 0
+    let escapes = 0
+    let redlineViolations = 0
+    let harnessPipelineFaultsFromBuckets = 0
+
+    for (const b of sortedBuckets) {
+      totalRuns += b.total_runs
+      liveRuns += b.live_runs
+      replayRuns += b.replay_runs
+      firstPassCount += b.pareto_totals.first_pass_count
+      scopeCleanCount += b.pareto_totals.scope_clean_count
+      totalFrictionEvents += b.pareto_totals.friction_events
+      totalTokenCost += b.pareto_totals.token_cost
+      totalWallMs += b.pareto_totals.wall_ms
+      totalHumanInterrupts += b.pareto_totals.human_interrupts
+      introducedFailures += b.introduced_failures
+      soakRegressions += b.soak_regressions
+      escapes += b.escapes
+      redlineViolations += b.redline_violations
+      harnessPipelineFaultsFromBuckets += b.harness_pipeline_faults
+    }
+
+    let cleanPasses = 0
+    let regressions = 0
+    let infraFrictionRuns = 0
+    let harnessPipelineFaults = 0
+    let neutralRuns = 0
+
+    const trustByBucket = new Map<string, number>()
+    const series: AttributionSeriesPoint[] = []
+
+    for (let i = 0; i < state.outcomes.length; i++) {
+      const outcome = state.outcomes[i]
+      const currentTrust = trustByBucket.get(outcome.bucket_key) ?? 1
+      let nextTrust = currentTrust
+      if (outcome.classification === 'clean_pass') {
+        cleanPasses += 1
+        nextTrust = Math.min(1, Number((currentTrust + 0.05).toFixed(4)))
+      } else if (outcome.classification === 'regression') {
+        regressions += 1
+        nextTrust = Math.max(0, Number((currentTrust - 0.25).toFixed(4)))
+      } else if (outcome.classification === 'harness_fault') {
+        harnessPipelineFaults += 1
+      } else if (outcome.classification === 'infra_friction') {
+        infraFrictionRuns += 1
+      } else {
+        neutralRuns += 1
+      }
+      trustByBucket.set(outcome.bucket_key, nextTrust)
+
+      const seenCount = i + 1
+      const evaluatedSoFar = cleanPasses + regressions
+      const trustValues = [...trustByBucket.values()]
+      const avgTrustSoFar =
+        trustValues.length > 0
+          ? Number((trustValues.reduce((s, v) => s + v, 0) / trustValues.length).toFixed(4))
+          : 1
+      series.push({
+        index: seenCount,
+        outcomeId: outcome.id,
+        recordedAt: outcome.recorded_at,
+        bucketKey: outcome.bucket_key,
+        classification: outcome.classification,
+        ...(outcome.ci_failure_class ? { ciFailureClass: outcome.ci_failure_class } : {}),
+        capabilityTrust: avgTrustSoFar,
+        experienceSuccessRate: Number((cleanPasses / seenCount).toFixed(4)),
+        capabilitySuccessRate:
+          evaluatedSoFar > 0 ? Number((cleanPasses / evaluatedSoFar).toFixed(4)) : 1,
+        harnessFaultsCumulative: harnessPipelineFaults,
+        regressionsCumulative: regressions,
+      })
+    }
+
+    const bucketTrusts = sortedBuckets.map((b) => b.code_quality_trust)
+    const averageTrust =
+      bucketTrusts.length > 0
+        ? Number((bucketTrusts.reduce((s, v) => s + v, 0) / bucketTrusts.length).toFixed(4))
+        : 1
+    const minTrust = bucketTrusts.length > 0 ? Math.min(...bucketTrusts) : 1
+    const evaluatedRuns = cleanPasses + regressions
+
+    return {
+      file: this.filePath,
+      schema: state.schema,
+      updatedAt: state.updated_at,
+      overallExperience: {
+        totalRuns,
+        liveRuns,
+        replayRuns,
+        cleanPasses,
+        regressions,
+        infraFrictionRuns,
+        harnessPipelineFaults: Math.max(harnessPipelineFaults, harnessPipelineFaultsFromBuckets),
+        neutralRuns,
+        firstPassRate: totalRuns > 0 ? Number((firstPassCount / totalRuns).toFixed(4)) : 1,
+        scopeCleanRate: totalRuns > 0 ? Number((scopeCleanCount / totalRuns).toFixed(4)) : 1,
+        totalFrictionEvents,
+        totalTokenCost: Number(totalTokenCost.toFixed(4)),
+        totalWallMs,
+        totalHumanInterrupts,
+      },
+      capability: {
+        averageTrust,
+        minTrust,
+        evaluatedRuns,
+        cleanPassRate: evaluatedRuns > 0 ? Number((cleanPasses / evaluatedRuns).toFixed(4)) : 1,
+        introducedFailures,
+        soakRegressions,
+        escapes,
+        redlineViolations,
+        circuitBreakerCount: state.circuit_breakers.length,
+      },
+      buckets: sortedBuckets.map((b) => ({
+        bucketKey: b.bucket_key,
+        changeKind: b.change_kind,
+        reversibility: b.reversibility,
+        autonomyTier: b.autonomy_tier,
+        redlineLocked: b.redline_locked,
+        totalRuns: b.total_runs,
+        cleanStreak: b.clean_streak,
+        codeQualityTrust: b.code_quality_trust,
+        introducedFailures: b.introduced_failures,
+        infraFrictionCount: b.infra_friction_count,
+        harnessPipelineFaults: b.harness_pipeline_faults,
+        soakRegressions: b.soak_regressions,
+        escapes: b.escapes,
+        redlineViolations: b.redline_violations,
+      })),
+      series,
     }
   }
 }

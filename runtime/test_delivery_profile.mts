@@ -8,9 +8,11 @@ import {
   AUTONOMY_TIERS,
   DELIVERY_PROFILE_SCHEMA,
   DeliveryProfileStore,
+  autonomyTierToDialLevel,
   effectiveAutonomyTier,
   isBucketRedlineLocked,
   resolveDeliveryProfilePath,
+  resolveEffectiveDeliveryAutonomy,
   type DeliveryOutcomeInput,
 } from './delivery-profile.mts'
 import {
@@ -430,4 +432,117 @@ test('CLI supports init, record, status, propose, approve, and --help cleanly', 
     assert.equal(refused.status, 2)
     assert.match(JSON.parse(refused.stdout).error, /permanently locked at human_required/)
   })
+})
+
+test('harness_pipeline_fault counts in experience/Pareto totals without penalizing capability, streak, or autonomy', () => {
+  withTempRoot((root) => {
+    const profilePath = resolveDeliveryProfilePath(root)
+    const store = new DeliveryProfileStore(profilePath, () => '2026-12-10T05:00:00.000Z')
+    store.init({ policy: { promotion_streak_threshold: 2, default_tier: 'canary_auto' } })
+
+    const c1 = store.recordOutcome({
+      id: 'clean-1',
+      mode: 'live',
+      soak_status: 'confirmed_clean',
+      change_kind: 'fix',
+      reversibility: 'git_revert_only',
+      repo_profile: REPO_PROFILE,
+      metrics: cleanMetrics({ token_cost: 400, wall_ms: 8000 }),
+    })
+    assert.equal(c1.bucket.clean_streak, 1)
+    const trustBefore = c1.bucket.code_quality_trust
+
+    const fault = store.recordOutcome({
+      id: 'fault-1',
+      mode: 'live',
+      soak_status: 'provisional',
+      ci_failure_class: 'harness_pipeline_fault',
+      change_kind: 'fix',
+      reversibility: 'git_revert_only',
+      repo_profile: REPO_PROFILE,
+      metrics: cleanMetrics({
+        first_pass: false,
+        friction_events: 2,
+        token_cost: 300,
+        wall_ms: 15000,
+        human_interrupts: 1,
+      }),
+    })
+    assert.equal(fault.outcome.classification, 'harness_fault')
+    assert.equal(fault.demoted, false)
+    assert.equal(fault.circuit_breaker, null)
+    assert.equal(fault.bucket.autonomy_tier, 'canary_auto')
+    assert.equal(fault.bucket.code_quality_trust, trustBefore)
+    assert.equal(fault.bucket.clean_streak, 1)
+    assert.equal(fault.bucket.total_runs, 2)
+    assert.equal(fault.bucket.live_runs, 2)
+    assert.equal(fault.bucket.harness_pipeline_faults, 1)
+    assert.equal(fault.bucket.infra_friction_count, 1)
+    assert.equal(fault.bucket.pareto_totals.friction_events, 2)
+    assert.equal(fault.bucket.pareto_totals.token_cost, 700)
+    assert.equal(fault.bucket.pareto_totals.wall_ms, 23000)
+    assert.equal(fault.bucket.pareto_totals.human_interrupts, 1)
+
+    // Subsequent clean pass still advances streak to 2 and creates promotion proposal
+    const c2 = store.recordOutcome({
+      id: 'clean-2',
+      mode: 'replay',
+      soak_status: 'confirmed_clean',
+      change_kind: 'fix',
+      reversibility: 'git_revert_only',
+      repo_profile: REPO_PROFILE,
+      metrics: cleanMetrics({ token_cost: 200, wall_ms: 4000 }),
+    })
+    assert.equal(c2.bucket.clean_streak, 2)
+    assert.ok(c2.proposal !== null)
+
+    const summary = store.attributionSummary()
+    assert.equal(summary.overallExperience.totalRuns, 3)
+    assert.equal(summary.overallExperience.cleanPasses, 2)
+    assert.equal(summary.overallExperience.harnessPipelineFaults, 1)
+    assert.equal(summary.overallExperience.regressions, 0)
+    assert.equal(summary.overallExperience.totalFrictionEvents, 2)
+    assert.equal(summary.overallExperience.totalTokenCost, 900)
+    assert.equal(summary.capability.evaluatedRuns, 2)
+    assert.equal(summary.capability.cleanPassRate, 1)
+    assert.equal(summary.capability.circuitBreakerCount, 0)
+    assert.equal(summary.buckets[0]?.harnessPipelineFaults, 1)
+    assert.equal(summary.series.length, 3)
+    assert.equal(summary.series[1]?.classification, 'harness_fault')
+    assert.equal(summary.series[1]?.capabilityTrust, 1)
+    assert.equal(summary.series[1]?.experienceSuccessRate, 0.5)
+    assert.equal(summary.series[1]?.capabilitySuccessRate, 1)
+    assert.equal(summary.series[1]?.harnessFaultsCumulative, 1)
+
+    // Backwards-compatible load when legacy JSON lacks harness_pipeline_faults
+    const raw = JSON.parse(readFileSync(profilePath, 'utf8'))
+    const key = profileBucketKey(REPO_PROFILE, 'fix', 'git_revert_only')
+    delete raw.buckets[key].harness_pipeline_faults
+    writeFileSync(profilePath, JSON.stringify(raw), 'utf8')
+    const reloaded = store.load()
+    assert.equal(reloaded.buckets[key].harness_pipeline_faults, 0)
+  })
+})
+
+test('autonomyTierToDialLevel and resolveEffectiveDeliveryAutonomy clamp safely via structural dials', () => {
+  assert.equal(autonomyTierToDialLevel('human_required'), 0)
+  assert.equal(autonomyTierToDialLevel('supervised_local'), 1)
+  assert.equal(autonomyTierToDialLevel('canary_auto'), 2)
+  assert.equal(autonomyTierToDialLevel('pr_auto'), 3)
+
+  const bucket = { autonomy_tier: 'canary_auto' as const, redline_locked: false }
+  assert.equal(resolveEffectiveDeliveryAutonomy(bucket, { autonomy: 3 }).effective_autonomy, 2)
+  assert.equal(resolveEffectiveDeliveryAutonomy(bucket, { autonomy: 1 }).effective_autonomy, 1)
+  assert.equal(
+    resolveEffectiveDeliveryAutonomy(bucket, { autonomy: 3 }, { blastRadius: 'public_api' }).effective_autonomy,
+    1,
+  )
+  assert.equal(
+    resolveEffectiveDeliveryAutonomy(bucket, { autonomy: 3 }, { environmentRole: 'prod' }).effective_autonomy,
+    0,
+  )
+  assert.equal(
+    resolveEffectiveDeliveryAutonomy({ autonomy_tier: 'pr_auto', redline_locked: true }, { autonomy: 3 }).effective_autonomy,
+    0,
+  )
 })

@@ -24,7 +24,6 @@ TOOLKIT = (
     'scripts/RSI/rsi_adhoc.py',
     'scripts/RSI/rsi_continuity.py',
     'scripts/RSI/rsi_exec.py',
-    'scripts/RSI/rsi_hook.py',
     'scripts/RSI/rsi_host.py',
     'scripts/RSI/rsi_portable.py',
     'scripts/RSI/rsi_state.py',

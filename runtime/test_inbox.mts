@@ -453,3 +453,56 @@ test('ApprovalInbox migrates legacy DBs and handles listUnconsumedDecisions + id
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('ApprovalInbox.updateCardCandidateMetadata updates candidate fields selectively and persists', () => {
+  const dir = makeTempDir('rsi-inbox-meta-')
+  const dbPath = join(dir, 'inbox-meta.sqlite3')
+  try {
+    const inbox = new ApprovalInbox(dbPath)
+    inbox.add({
+      id: 'bok-card-1',
+      kind: 'ratchet_candidate',
+      title: 'Best-of-3 comparison card',
+      summary: 'Pick winning candidate',
+      repo: '/tmp/demo-repo',
+      candidateSha: 'sha-old',
+      diffExcerpt: '+ old diff',
+      evidencePaths: ['src/a.mjs'],
+      worktreePath: '/tmp/wt-1',
+      branchName: 'rsi/task-k1',
+      adapter: 'claude',
+      model: 'model-1',
+      metricsJson: { bestOfK: { k: 3, survivingCount: 2 } },
+    })
+
+    const updated = inbox.updateCardCandidateMetadata('bok-card-1', {
+      candidateSha: 'sha-winner',
+      worktreePath: '/tmp/wt-2',
+      branchName: 'rsi/task-k2',
+      model: 'model-2',
+      diffExcerpt: '+ winner diff',
+      evidencePaths: ['src/a.mjs', 'src/b.mjs'],
+      metricsJson: { bestOfK: { k: 3, survivingCount: 2, selectedCandidateId: 'cand-2' } },
+    })
+
+    assert.equal(updated.candidateSha, 'sha-winner')
+    assert.equal(updated.worktreePath, '/tmp/wt-2')
+    assert.equal(updated.branchName, 'rsi/task-k2')
+    assert.equal(updated.adapter, 'claude')
+    assert.equal(updated.model, 'model-2')
+    assert.equal(updated.diffExcerpt, '+ winner diff')
+    assert.deepEqual(updated.evidencePaths, ['src/a.mjs', 'src/b.mjs'])
+    assert.equal(JSON.parse(updated.metricsJson).bestOfK.selectedCandidateId, 'cand-2')
+    inbox.close()
+
+    const reopened = new ApprovalInbox(dbPath)
+    const persisted = reopened.get('bok-card-1')!
+    assert.equal(persisted.branchName, 'rsi/task-k2')
+    assert.equal(persisted.candidateSha, 'sha-winner')
+    assert.equal(JSON.parse(persisted.metricsJson).bestOfK.selectedCandidateId, 'cand-2')
+    assert.throws(() => reopened.updateCardCandidateMetadata('missing-id', { candidateSha: 'x' }), /not found/)
+    reopened.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

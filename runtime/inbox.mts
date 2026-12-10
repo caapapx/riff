@@ -78,6 +78,17 @@ export type InboxDecideInput = {
   decidedAt?: string
 }
 
+export type InboxCandidateMetadataPatch = {
+  candidateSha?: string
+  diffExcerpt?: string
+  evidencePaths?: string[]
+  worktreePath?: string
+  branchName?: string
+  adapter?: string
+  model?: string
+  metricsJson?: string | Record<string, unknown>
+}
+
 export type InboxCounts = {
   total: number
   pending: number
@@ -568,6 +579,53 @@ export class ApprovalInbox {
       consumedAt: null,
       consumedReceiptJson: '',
     }
+  }
+
+  updateCardCandidateMetadata(id: string, patch: InboxCandidateMetadataPatch): InboxCard {
+    const trimmedId = String(id ?? '').trim()
+    if (!trimmedId) {
+      throw new Error('updateCardCandidateMetadata requires a non-empty card id')
+    }
+    const existing = this.get(trimmedId)
+    if (!existing) {
+      throw new Error(`inbox card not found: ${trimmedId}`)
+    }
+
+    const candidateSha =
+      patch.candidateSha !== undefined ? String(patch.candidateSha ?? '').trim() : existing.candidateSha
+    const diffExcerpt =
+      patch.diffExcerpt !== undefined ? String(patch.diffExcerpt ?? '') : existing.diffExcerpt
+    const evidencePaths =
+      patch.evidencePaths !== undefined ? normalizeStringList(patch.evidencePaths) : existing.evidencePaths
+    const worktreePath =
+      patch.worktreePath !== undefined ? String(patch.worktreePath ?? '').trim() : existing.worktreePath
+    const branchName =
+      patch.branchName !== undefined ? String(patch.branchName ?? '').trim() : existing.branchName
+    const adapter = patch.adapter !== undefined ? String(patch.adapter ?? '').trim() : existing.adapter
+    const model = patch.model !== undefined ? String(patch.model ?? '').trim() : existing.model
+    const metricsJson =
+      patch.metricsJson !== undefined ? normalizeMetricsJson(patch.metricsJson) : existing.metricsJson
+
+    this.#db
+      .prepare(
+        `UPDATE inbox_cards
+         SET candidate_sha = ?, diff_excerpt = ?, evidence_paths_json = ?,
+             worktree_path = ?, branch_name = ?, adapter = ?, model = ?, metrics_json = ?
+         WHERE id = ?`,
+      )
+      .run(
+        candidateSha,
+        diffExcerpt,
+        JSON.stringify(evidencePaths),
+        worktreePath,
+        branchName,
+        adapter,
+        model,
+        metricsJson,
+        existing.id,
+      )
+
+    return this.get(existing.id)!
   }
 
   close(): void {

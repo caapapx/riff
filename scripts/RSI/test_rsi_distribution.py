@@ -1,6 +1,8 @@
+import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -132,3 +134,87 @@ class DistributionTest(unittest.TestCase):
                                   env={**os.environ, 'RSI_HOME': str(output)})
             self.assertEqual(result.returncode, 2)
             self.assertIn('RSI bundle mismatch', json.loads(result.stdout)['error'])
+
+    def test_release_lock_alignment_and_new_cli_passthroughs(self):
+        self.assertFalse((SOURCE / 'scripts/RSI/rsi_hook.py').exists())
+        lock = self.response(SOURCE, 'lock')
+        self.assertNotIn('scripts/RSI/rsi_hook.py', lock['files'])
+        self.assertFalse(any(Path(name).name.startswith('test_') for name in lock['files']))
+
+        expected_new_files = (
+            'runtime/hook.mts',
+            'runtime/dials.mts',
+            'runtime/intake.mts',
+            'runtime/judge.mts',
+            'runtime/watch-web-styles.mts',
+            'runtime/watch-web-client.mts',
+            'runtime/watch-web-ui.mts',
+            'runtime/watch-web-api.mts',
+        )
+        for rel in expected_new_files:
+            self.assertIn(rel, lock['files'])
+            expected_sha = hashlib.sha256((SOURCE / rel).read_bytes()).hexdigest()
+            self.assertEqual(lock['files'][rel], expected_sha)
+
+        session_ver = self.response(SOURCE, 'session', 'version')
+        self.assertEqual(session_ver['bundle_sha256'], lock['bundle_sha256'])
+        node = shutil.which('node')
+        if node:
+            ts_ver = subprocess.run(
+                [node, str(SOURCE / 'runtime/session.mts'), 'session', 'version'],
+                cwd=SOURCE, capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(json.loads(ts_ver.stdout)['bundle_sha256'], lock['bundle_sha256'])
+
+        with TemporaryDirectory() as directory:
+            project = Path(directory) / 'repo'
+            project.mkdir()
+            subprocess.run(['git', 'init', '-q', project], check=True)
+
+            hook_res = self.response(
+                project, '--root', str(project), 'hook', '--input',
+                json.dumps({
+                    'hook_event_name': 'Stop',
+                    'session_id': 'dist-test',
+                    'last_assistant_message': 'done',
+                }),
+            )
+            self.assertEqual(hook_res, {})
+            self.assertTrue((project / '.git/rsi-blackboard.sqlite3').is_file())
+            self.assertTrue((project / '.git/rsi-wakeup.json').is_file())
+
+            dials_set = self.response(
+                project, '--root', str(project), 'dials', 'set',
+                '--autonomy', '2', '--branching-k', '2', '--json',
+            )
+            self.assertTrue(dials_set['ok'])
+            self.assertEqual(dials_set['dials']['autonomy'], 2)
+            self.assertEqual(dials_set['dials']['branching_k'], 2)
+            dials_get = self.response(project, '--root', str(project), 'dials', 'get', '--json')
+            self.assertEqual(dials_get['dials']['autonomy'], 2)
+
+            intake_res = self.response(
+                project, '--root', str(project), 'intake', 'compile',
+                '--prompt', 'Update runtime/hook.mts to emit wakeup signal', '--json',
+            )
+            self.assertTrue(intake_res['ok'])
+            self.assertTrue((project / '.rsi/intent.json').is_file())
+            self.assertTrue((project / '.rsi/backlog.json').is_file())
+
+            judge_res = self.response(
+                project, 'judge', 'evaluate',
+                '--hard', json.dumps({
+                    'buildPassed': True,
+                    'testsPassed': True,
+                    'heldOutPassed': True,
+                    'scopeClean': True,
+                    'hardRedlineCount': 0,
+                    'immutableTampered': False,
+                    'regressionCount': 0,
+                }),
+                '--json',
+            )
+            self.assertTrue(judge_res['ok'])
+            self.assertEqual(judge_res['verdict'], 'resolved')
+            self.assertFalse((project / '.git/superagent').exists())
+            self.assertFalse((project / '.git/superagent/state.sqlite3').exists())

@@ -73,6 +73,7 @@ test('exported dimension tuple constants match expected canonical coverage', () 
     'baseline_failure',
     'flaky_test',
     'env_unreachable',
+    'harness_pipeline_fault',
   ])
   assert.deepEqual(REPO_SCALES, ['small', 'medium', 'large'])
   assert.deepEqual(CI_COST_TIERS, ['fast', 'medium', 'heavy'])
@@ -245,4 +246,11 @@ test('normalizeAsOfCursor, normalizeParetoMetrics, and validateRetroRecord norma
   })
   assert.equal(validated.ci_failure_class, 'env_unreachable')
   assert.equal(validated.invariants_extracted.length, 1)
+
+  const harnessFault = validateRetroRecord({
+    ...validated,
+    id: '2026-12-10-harness-fault-a',
+    ci_failure_class: 'harness_pipeline_fault',
+  })
+  assert.equal(harnessFault.ci_failure_class, 'harness_pipeline_fault')
 })

@@ -75,6 +75,11 @@
     ".claude/commands/subtask.md": [
       "f02d90b5027fa2f121d6a8b4f96cc806a838559a04747f6e6b531958d5bd50c1"
     ],
+    "scripts/RSI/rsi_hook.py": [
+      "e514bcebccb33240874ef591db43c0f863257c1b7a132079e7bc99fe52f79809",
+      "390fd45a5365d332428876639ed6a9f1a406c0fd72648c9c4fa3326ddf0ac8d4",
+      "237a89055fb022fd6c3199255468ecdea2fc92b21c3127e27b86bb3fe3b69ef9"
+    ],
     "scripts/bot/superagent.py": [
       "4fcee06c89f5578802295b291a45c86d124319d8740f8adbf33ac98fd3da9d9a",
       "a7f48aae24857f6cd1a002df766b6e1443e0a1e7d64e9fe43498e2e066c8397a"
@@ -114,9 +119,6 @@
     ],
     "scripts/RSI/RSI.py": [
       "06544c5ca6db05911de60571f24444c3721124d6d005b67f5eb38c66d73fb692"
-    ],
-    "scripts/RSI/rsi_hook.py": [
-      "e514bcebccb33240874ef591db43c0f863257c1b7a132079e7bc99fe52f79809"
     ],
     "scripts/RSI/rsi_portable.py": [
       "02136aa515224a72aa42af341c80dbb31b6fb130c81a40780be033622e790bf1",

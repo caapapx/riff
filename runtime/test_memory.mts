@@ -700,3 +700,261 @@ test('CompoundMemoryStore automatically migrates v1 DB to fts_version=2 without 
     }
   })
 })
+
+test('procedural layer enforces contrastive extraction, paired A/B gating, indexed mount recall, and rollback', () => {
+  withTempDir(dir => {
+    const dbPath = join(dir, 'procedural.sqlite3')
+    const store = new CompoundMemoryStore(dbPath)
+    let patchId = ''
+    try {
+      // 1. Insufficient samples in low group -> rejected
+      const tooFew = store.extractProceduralCandidates([
+        { score: 0.9, summary: 'Clean pass A' },
+        { score: 0.85, summary: 'Clean pass B' },
+        { score: 0.3, summary: 'Single failure' },
+      ])
+      assert.equal(tooFew.eligible, false)
+      assert.equal(tooFew.reason, 'insufficient_samples')
+
+      // 2. Insufficient mean score gap -> rejected
+      const smallGap = store.extractProceduralCandidates(
+        [
+          { score: 0.68, summary: 'Pass 1' },
+          { score: 0.66, summary: 'Pass 2' },
+          { score: 0.56, summary: 'Fail 1' },
+          { score: 0.54, summary: 'Fail 2' },
+        ],
+        { highThreshold: 0.65, lowThreshold: 0.6, minMeanScoreGap: 0.25 },
+      )
+      assert.equal(smallGap.eligible, false)
+      assert.equal(smallGap.reason, 'insufficient_score_gap')
+
+      // 3. Eligible contrastive batch -> retains lessons & stores candidate patch
+      const extracted = store.extractProceduralCandidates(
+        [
+          { score: 0.92, ruleText: 'Use atomic temp write + rename for lockfiles', filePatterns: ['runtime/dials.mts'] },
+          { score: 0.88, ruleText: 'Keep deterministic offline fallback for judge', filePatterns: ['runtime/judge.mts'] },
+          {
+            score: 0.3,
+            errorSignature: 'ERR_REGEX_UNESCAPED',
+            ruleText: 'Never build unescaped new RegExp from user anti-examples',
+            filePatterns: ['runtime/judge.mts'],
+          },
+          {
+            score: 0.2,
+            errorSignature: 'ERR_REGEX_UNESCAPED',
+            ruleText: 'Use case-insensitive literal includes instead of raw RegExp',
+            filePatterns: ['runtime/judge.mts'],
+          },
+        ],
+        { repo: '/tmp/riff-repo' },
+      )
+      assert.equal(extracted.eligible, true)
+      assert.equal(extracted.reason, 'extracted')
+      assert.equal(extracted.patches.length, 1)
+      const patch = extracted.patches[0]
+      patchId = patch.id
+      assert.equal(patch.status, 'candidate')
+      assert.equal(patch.abVerified, false)
+      assert.ok(patch.scoreGap >= 0.6)
+
+      // 4. Unverified patch refuses mount unless force: true
+      assert.throws(() => store.mountPatch(patchId), /paired A\/B verification required/)
+
+      // 5. Paired A/B rejects any individual regression
+      const failedReg = store.verifyPatchPairedAB(patchId, [
+        { caseId: 'c1', baselineScore: 0.7, treatmentScore: 0.95 },
+        { caseId: 'c2', baselineScore: 0.8, treatmentScore: 0.78 },
+      ])
+      assert.equal(failedReg.passed, false)
+      assert.equal(failedReg.reason, 'individual_regression_detected')
+      assert.equal(failedReg.regressions, 1)
+      assert.equal(failedReg.patch.abVerified, false)
+
+      // 6. Paired A/B rejects insufficient mean delta
+      const failedDelta = store.verifyPatchPairedAB(
+        patchId,
+        [
+          { caseId: 'c1', baselineScore: 0.7, treatmentScore: 0.72 },
+          { caseId: 'c2', baselineScore: 0.8, treatmentScore: 0.81 },
+        ],
+        { minMeanDelta: 0.05 },
+      )
+      assert.equal(failedDelta.passed, false)
+      assert.equal(failedDelta.reason, 'insufficient_mean_delta')
+
+      // 7. Clean paired A/B passes and unlocks mountPatch
+      const passedAb = store.verifyPatchPairedAB(patchId, [
+        { caseId: 'c1', baselineScore: 0.7, treatmentScore: 0.85 },
+        { caseId: 'c2', baselineScore: 0.75, treatmentScore: 0.85 },
+      ])
+      assert.equal(passedAb.passed, true)
+      assert.equal(passedAb.patch.abVerified, true)
+
+      const mounted = store.mountPatch(patchId)
+      assert.equal(mounted.status, 'mounted')
+      assert.ok(mounted.mountedAt)
+
+      // 8. Indexed mounted patch recall via FTS5
+      const recalledFts = store.recallMountedPatches({
+        repo: '/tmp/riff-repo',
+        paths: ['runtime/judge.mts'],
+        query: 'RegExp anti-examples',
+      })
+      assert.equal(recalledFts.mode, 'fts5')
+      assert.equal(recalledFts.items.length, 1)
+      assert.equal(recalledFts.items[0].id, patchId)
+    } finally {
+      store.close()
+    }
+
+    // 9. Fallback indexed recall (forceDisableFts5) + unmount & rollback
+    const fbStore = new CompoundMemoryStore(dbPath, { forceDisableFts5: true })
+    try {
+      const recalledFb = fbStore.recallMountedPatches({
+        repo: '/tmp/riff-repo',
+        query: 'RegExp',
+      })
+      assert.equal(recalledFb.mode, 'fallback_index')
+      assert.equal(recalledFb.items.length, 1)
+      assert.equal(recalledFb.items[0].id, patchId)
+
+      const disabled = fbStore.unmountPatch(patchId)
+      assert.equal(disabled.status, 'disabled')
+      assert.equal(fbStore.recallMountedPatches({ repo: '/tmp/riff-repo' }).items.length, 0)
+
+      // Force mount works without re-verifying, then one-click rollback
+      const remounted = fbStore.mountPatch(patchId, { force: true })
+      assert.equal(remounted.status, 'mounted')
+      const rolledBack = fbStore.rollbackPatch(patchId, 'false_positive_in_canary')
+      assert.equal(rolledBack.status, 'rolled_back')
+      assert.equal(rolledBack.rollbackReason, 'false_positive_in_canary')
+      assert.ok(rolledBack.rolledBackAt)
+      assert.equal(fbStore.listPatches({ status: 'rolled_back' }).length, 1)
+    } finally {
+      fbStore.close()
+    }
+  })
+})
+
+test('semantic_taste layer ingests inbox selections, deduplicates confidence, recalls, and retires', () => {
+  withTempDir(dir => {
+    const dbPath = join(dir, 'taste.sqlite3')
+    const store = new CompoundMemoryStore(dbPath)
+    try {
+      const first = store.recordTasteSelection({
+        repo: '/tmp/riff-repo',
+        domain: 'ui',
+        chosenLabel: 'Orbital Halftone Monochrome',
+        chosenSummary: 'Crisp dark slate with hairline borders',
+        rejectedLabels: ['Neon Rainbow Cards', 'Rounded Pastel Pills'],
+        rejectedSummaries: ['High-saturation gradients', 'Playful bubbles'],
+        annotation: 'Matches technical control-tower aesthetic',
+        cardId: 'card-bok-1',
+      })
+      assert.equal(first.records.length, 2)
+      assert.equal(first.records[0].confidence, 0.6)
+      assert.equal(first.records[0].evidenceCount, 1)
+      assert.deepEqual(first.anchors, ['Orbital Halftone Monochrome: Crisp dark slate with hairline borders'])
+      assert.equal(first.antiExamples.length, 2)
+
+      // Repeat selection of same preference boosts evidenceCount and confidence
+      const repeated = store.recordTasteSelection({
+        repo: '/tmp/riff-repo',
+        domain: 'ui',
+        chosenLabel: 'Orbital Halftone Monochrome',
+        chosenSummary: 'Crisp dark slate with hairline borders',
+        rejectedLabels: ['Neon Rainbow Cards'],
+        rejectedSummaries: ['High-saturation gradients'],
+        cardId: 'card-bok-2',
+      })
+      assert.equal(repeated.records[0].evidenceCount, 2)
+      assert.equal(repeated.records[0].confidence, 0.7)
+
+      const recalled = store.recallTaste({
+        repo: '/tmp/riff-repo',
+        domain: 'ui',
+        query: 'monochrome',
+      })
+      assert.equal(recalled.items.length, 2)
+      assert.equal(recalled.items[0].confidence, 0.7)
+      assert.ok(recalled.antiExamples.some(a => a.includes('Neon Rainbow Cards')))
+
+      // Retire one preference and verify recallTaste excludes retired items
+      const retired = store.retireTaste(recalled.items[1].id)
+      assert.equal(retired.status, 'retired')
+      assert.equal(store.recallTaste({ repo: '/tmp/riff-repo', domain: 'ui' }).items.length, 1)
+      assert.equal(store.listTaste({ status: 'retired' }).length, 1)
+    } finally {
+      store.close()
+    }
+  })
+})
+
+test('CLI supports procedural patch lifecycle and semantic_taste commands', () => {
+  withTempDir(dir => {
+    const dbPath = join(dir, 'cli-dual.sqlite3')
+    const store = new CompoundMemoryStore(dbPath)
+    const extracted = store.extractProceduralCandidates([
+      { score: 0.9, ruleText: 'Good pattern A', filePatterns: ['runtime/a.mts'] },
+      { score: 0.85, ruleText: 'Good pattern B', filePatterns: ['runtime/a.mts'] },
+      { score: 0.25, ruleText: 'Bad pattern 1', filePatterns: ['runtime/a.mts'] },
+      { score: 0.2, ruleText: 'Bad pattern 2', filePatterns: ['runtime/a.mts'] },
+    ])
+    const patchId = extracted.patches[0].id
+    store.close()
+
+    const runCli = (args: string[]) => {
+      const stdout = execFileSync(process.execPath, [MEMORY_SCRIPT_PATH, ...args], { encoding: 'utf8' })
+      return JSON.parse(stdout) as Record<string, unknown>
+    }
+
+    const listRes = runCli(['patches', '--db', dbPath])
+    assert.equal(listRes.ok, true)
+    assert.equal((listRes.patches as unknown[]).length, 1)
+
+    const abRes = runCli([
+      'ab-verify',
+      '--db',
+      dbPath,
+      '--id',
+      patchId,
+      '--cases',
+      JSON.stringify([{ baselineScore: 0.6, treatmentScore: 0.85 }]),
+    ])
+    assert.equal(abRes.ok, true)
+    assert.equal(abRes.passed, true)
+
+    const mountRes = runCli(['mount-patch', '--db', dbPath, '--id', patchId])
+    assert.equal((mountRes.patch as { status: string }).status, 'mounted')
+
+    const unmountRes = runCli(['unmount-patch', '--db', dbPath, '--id', patchId])
+    assert.equal((unmountRes.patch as { status: string }).status, 'disabled')
+
+    const rollbackRes = runCli(['rollback-patch', '--db', dbPath, '--id', patchId, '--reason', 'cli_test'])
+    assert.equal((rollbackRes.patch as { status: string }).status, 'rolled_back')
+
+    const tasteRec = runCli([
+      'taste-record',
+      '--db',
+      dbPath,
+      '--domain',
+      'architecture',
+      '--chosen',
+      'Thin adapters',
+      '--rejected',
+      'Monolithic god object',
+      '--annotation',
+      'Keep modules small',
+    ])
+    assert.equal(tasteRec.ok, true)
+
+    const tasteRecall = runCli(['taste-recall', '--db', dbPath, '--domain', 'architecture'])
+    assert.equal(tasteRecall.ok, true)
+    assert.equal((tasteRecall.items as unknown[]).length, 1)
+
+    const tasteList = runCli(['taste-list', '--db', dbPath])
+    assert.equal(tasteList.ok, true)
+    assert.equal((tasteList.items as unknown[]).length, 1)
+  })
+})

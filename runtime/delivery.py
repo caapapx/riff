@@ -140,6 +140,8 @@ def classify_readiness_blocker(
             can_degrade_offline=True,
             degraded_action=degraded,
         )
+    if normalized in ('harness_pipeline_fault', 'harness_fault') or normalized.startswith(('harness_pipeline_fault:', 'harness_fault:')):
+        return ReadinessClassification('harness_pipeline_fault', reason, is_code_failure=False, can_degrade_offline=False)
     if normalized in ('grant_required', 'grant_changed', 'operation_unavailable', 'readiness_unavailable'):
         return ReadinessClassification(normalized, reason, is_code_failure=False, can_degrade_offline=False)
     if normalized.startswith('dependency:'):

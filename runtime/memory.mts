@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -159,6 +159,205 @@ export type MemoryStats = {
   byRepo: Record<string, number>
   totalHits: number
   totalRecalls: number
+  procedural?: {
+    totalPatches: number
+    mountedPatches: number
+    candidatePatches: number
+    disabledPatches: number
+    rolledBackPatches: number
+  }
+  semanticTaste?: {
+    totalPreferences: number
+    activePreferences: number
+    retiredPreferences: number
+  }
+}
+
+export const SKILL_PATCH_STATUSES = ['candidate', 'mounted', 'disabled', 'rolled_back'] as const
+export type SkillPatchStatus = (typeof SKILL_PATCH_STATUSES)[number]
+
+export type ContrastiveTrajectorySample = {
+  id?: string
+  repo?: string
+  score: number
+  errorSignature?: string
+  ruleText?: string
+  summary?: string
+  filePatterns?: readonly string[]
+  sourceSha?: string
+  groupKey?: string
+}
+
+export type ExtractProceduralOptions = {
+  minGroupSize?: number
+  minMeanScoreGap?: number
+  highThreshold?: number
+  lowThreshold?: number
+  repo?: string
+  maxChars?: number
+}
+
+export type SkillPatchRecord = {
+  id: string
+  repo: string
+  groupKey: string
+  title: string
+  patchText: string
+  filePatterns: string[]
+  sourceLessonIds: string[]
+  highMean: number
+  lowMean: number
+  scoreGap: number
+  abVerified: boolean
+  abDelta: number
+  abSummary: Record<string, unknown>
+  status: SkillPatchStatus
+  mountedAt: string | null
+  rolledBackAt: string | null
+  rollbackReason: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export type ExtractProceduralResult = {
+  eligible: boolean
+  reason: 'extracted' | 'insufficient_samples' | 'insufficient_score_gap'
+  highCount: number
+  lowCount: number
+  highMean: number
+  lowMean: number
+  gap: number
+  retained: RetainLessonResult[]
+  patches: SkillPatchRecord[]
+}
+
+export type PairedAbCase = {
+  caseId?: string
+  baselineScore: number
+  treatmentScore: number
+  regression?: boolean
+  note?: string
+}
+
+export type VerifyPatchAbResult = {
+  patch: SkillPatchRecord
+  passed: boolean
+  reason: string
+  cases: number
+  regressions: number
+  meanDelta: number
+  minDelta: number
+}
+
+export type RecallMountedPatchesOptions = {
+  repo?: string
+  paths?: readonly string[]
+  query?: string
+  maxChars?: number
+  maxItems?: number
+}
+
+export type RecalledSkillPatch = SkillPatchRecord & {
+  score: number
+}
+
+export type RecallMountedPatchesResult = {
+  mode: 'fts5' | 'fallback_index'
+  items: RecalledSkillPatch[]
+  totalChars: number
+  truncated: boolean
+  text: string
+}
+
+export const TASTE_DOMAINS = ['ui', 'architecture', 'code_style', 'copy', 'workflow', 'general'] as const
+export type TasteDomain = (typeof TASTE_DOMAINS)[number]
+
+export type TastePreferenceStatus = 'active' | 'retired'
+
+export type TastePreferenceRecord = {
+  id: string
+  repo: string
+  domain: TasteDomain
+  preferredPattern: string
+  antiPattern: string
+  rationale: string
+  sourceCardId: string
+  evidenceCount: number
+  confidence: number
+  status: TastePreferenceStatus
+  createdAt: string
+  updatedAt: string
+}
+
+export type TasteSelectionInput = {
+  repo?: string
+  domain?: TasteDomain
+  chosenLabel: string
+  rejectedLabels?: readonly string[]
+  chosenSummary?: string
+  rejectedSummaries?: readonly string[]
+  annotation?: string
+  cardId?: string
+}
+
+export type RecordTasteSelectionResult = {
+  records: TastePreferenceRecord[]
+  anchors: string[]
+  antiExamples: string[]
+}
+
+export type RecallTasteOptions = {
+  repo?: string
+  domain?: TasteDomain
+  query?: string
+  maxItems?: number
+  maxChars?: number
+}
+
+export type RecallTasteResult = {
+  items: TastePreferenceRecord[]
+  anchors: string[]
+  antiExamples: string[]
+  totalChars: number
+  truncated: boolean
+  text: string
+}
+
+type SkillPatchRow = {
+  id: string
+  repo: string
+  group_key: string
+  title: string
+  patch_text: string
+  file_patterns_json: string
+  source_lesson_ids_json: string
+  high_mean: number
+  low_mean: number
+  score_gap: number
+  ab_verified: number
+  ab_delta: number
+  ab_summary_json: string
+  status: string
+  mounted_at: string | null
+  rolled_back_at: string | null
+  rollback_reason: string | null
+  created_at: string
+  updated_at: string
+}
+
+type TastePreferenceRow = {
+  id: string
+  repo: string
+  domain: string
+  preferred_pattern: string
+  anti_pattern: string
+  rationale: string
+  source_card_id: string
+  evidence_count: number
+  confidence: number
+  status: string
+  created_at: string
+  updated_at: string
 }
 
 type LessonRow = {
@@ -288,6 +487,84 @@ function rowToLesson(row: LessonRow): LessonRecord {
     recallCount: Number(row.recall_count),
     lastVerifiedAt: row.last_verified_at,
     status: normalizeStatus(row.status),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+function normalizePatchStatus(raw: unknown): SkillPatchStatus {
+  if (raw === 'mounted' || raw === 'disabled' || raw === 'rolled_back' || raw === 'candidate') {
+    return raw
+  }
+  return 'candidate'
+}
+
+function normalizeTasteDomain(raw: unknown): TasteDomain {
+  if (
+    raw === 'ui' ||
+    raw === 'architecture' ||
+    raw === 'code_style' ||
+    raw === 'copy' ||
+    raw === 'workflow' ||
+    raw === 'general'
+  ) {
+    return raw
+  }
+  return 'general'
+}
+
+function normalizeTasteStatus(raw: unknown): TastePreferenceStatus {
+  return raw === 'retired' ? 'retired' : 'active'
+}
+
+function parseJsonRecord(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>
+    }
+    return {}
+  } catch {
+    return {}
+  }
+}
+
+function rowToSkillPatch(row: SkillPatchRow): SkillPatchRecord {
+  return {
+    id: row.id,
+    repo: row.repo,
+    groupKey: row.group_key,
+    title: row.title,
+    patchText: row.patch_text,
+    filePatterns: parseJsonStringArray(row.file_patterns_json),
+    sourceLessonIds: parseJsonStringArray(row.source_lesson_ids_json),
+    highMean: Number(row.high_mean),
+    lowMean: Number(row.low_mean),
+    scoreGap: Number(row.score_gap),
+    abVerified: Number(row.ab_verified) === 1,
+    abDelta: Number(row.ab_delta),
+    abSummary: parseJsonRecord(row.ab_summary_json),
+    status: normalizePatchStatus(row.status),
+    mountedAt: row.mounted_at ?? null,
+    rolledBackAt: row.rolled_back_at ?? null,
+    rollbackReason: row.rollback_reason ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+function rowToTastePreference(row: TastePreferenceRow): TastePreferenceRecord {
+  return {
+    id: row.id,
+    repo: row.repo,
+    domain: normalizeTasteDomain(row.domain),
+    preferredPattern: row.preferred_pattern,
+    antiPattern: row.anti_pattern,
+    rationale: row.rationale,
+    sourceCardId: row.source_card_id,
+    evidenceCount: Number(row.evidence_count),
+    confidence: Number(row.confidence),
+    status: normalizeTasteStatus(row.status),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -618,12 +895,59 @@ export class CompoundMemoryStore {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS skill_patches (
+        id TEXT PRIMARY KEY,
+        repo TEXT NOT NULL,
+        group_key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        patch_text TEXT NOT NULL,
+        file_patterns_json TEXT NOT NULL,
+        source_lesson_ids_json TEXT NOT NULL,
+        high_mean REAL NOT NULL DEFAULT 0,
+        low_mean REAL NOT NULL DEFAULT 0,
+        score_gap REAL NOT NULL DEFAULT 0,
+        ab_verified INTEGER NOT NULL DEFAULT 0,
+        ab_delta REAL NOT NULL DEFAULT 0,
+        ab_summary_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'candidate',
+        mounted_at TEXT,
+        rolled_back_at TEXT,
+        rollback_reason TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_skill_patches_status_repo ON skill_patches(status, repo);
+
+      CREATE TABLE IF NOT EXISTS skill_patch_terms (
+        patch_id TEXT NOT NULL,
+        term TEXT NOT NULL,
+        PRIMARY KEY (patch_id, term)
+      );
+      CREATE INDEX IF NOT EXISTS idx_skill_patch_terms_term ON skill_patch_terms(term);
+
+      CREATE TABLE IF NOT EXISTS taste_preferences (
+        id TEXT PRIMARY KEY,
+        repo TEXT NOT NULL,
+        domain TEXT NOT NULL,
+        preferred_pattern TEXT NOT NULL,
+        anti_pattern TEXT NOT NULL,
+        rationale TEXT NOT NULL,
+        source_card_id TEXT NOT NULL,
+        evidence_count INTEGER NOT NULL DEFAULT 1,
+        confidence REAL NOT NULL DEFAULT 0.6,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_taste_status_repo_domain ON taste_preferences(status, repo, domain);
     `)
 
     this.ftsAvailable = options.forceDisableFts5 ? false : this.#probeAndInitFts5()
     if (this.ftsAvailable) {
       this.#migrateOrBackfillFts5()
     }
+    this.#backfillPatchTerms()
   }
 
   #probeAndInitFts5(): boolean {
@@ -636,6 +960,15 @@ export class CompoundMemoryStore {
           file_patterns,
           error_signature,
           rule_text,
+          tokenize='unicode61'
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS skill_patches_fts USING fts5(
+          id UNINDEXED,
+          repo,
+          group_key,
+          title,
+          file_patterns,
+          patch_text,
           tokenize='unicode61'
         );
       `)
@@ -1447,6 +1780,40 @@ export class CompoundMemoryStore {
       byRepo[row.repo || '(none)'] = Number(row.cnt)
     }
 
+    const patchRows = this.#db
+      .prepare(`SELECT status, COUNT(*) AS cnt FROM skill_patches ${whereClause} GROUP BY status`)
+      .all(...params) as Array<{ status: string; cnt: number }>
+    const procedural = {
+      totalPatches: 0,
+      mountedPatches: 0,
+      candidatePatches: 0,
+      disabledPatches: 0,
+      rolledBackPatches: 0,
+    }
+    for (const r of patchRows) {
+      const cnt = Number(r.cnt)
+      procedural.totalPatches += cnt
+      if (r.status === 'mounted') procedural.mountedPatches = cnt
+      else if (r.status === 'candidate') procedural.candidatePatches = cnt
+      else if (r.status === 'disabled') procedural.disabledPatches = cnt
+      else if (r.status === 'rolled_back') procedural.rolledBackPatches = cnt
+    }
+
+    const tasteRows = this.#db
+      .prepare(`SELECT status, COUNT(*) AS cnt FROM taste_preferences ${whereClause} GROUP BY status`)
+      .all(...params) as Array<{ status: string; cnt: number }>
+    const semanticTaste = {
+      totalPreferences: 0,
+      activePreferences: 0,
+      retiredPreferences: 0,
+    }
+    for (const r of tasteRows) {
+      const cnt = Number(r.cnt)
+      semanticTaste.totalPreferences += cnt
+      if (r.status === 'active') semanticTaste.activePreferences = cnt
+      else if (r.status === 'retired') semanticTaste.retiredPreferences = cnt
+    }
+
     return {
       dbPath: this.dbPath,
       ftsAvailable: this.ftsAvailable,
@@ -1455,7 +1822,687 @@ export class CompoundMemoryStore {
       byRepo,
       totalHits: Number(totals.total_hits),
       totalRecalls: Number(totals.total_recalls),
+      procedural,
+      semanticTaste,
     }
+  }
+
+  #syncPatchIndices(patch: SkillPatchRecord): void {
+    const termSource = `${patch.repo} ${patch.groupKey} ${patch.title} ${patch.filePatterns.join(' ')} ${patch.patchText}`
+    const terms = tokenize(termSource)
+    this.#db.prepare('DELETE FROM skill_patch_terms WHERE patch_id = ?').run(patch.id)
+    const insertTerm = this.#db.prepare('INSERT OR IGNORE INTO skill_patch_terms (patch_id, term) VALUES (?, ?)')
+    for (const term of terms) {
+      insertTerm.run(patch.id, term)
+    }
+
+    if (this.ftsAvailable) {
+      this.#db.prepare('DELETE FROM skill_patches_fts WHERE id = ?').run(patch.id)
+      this.#db
+        .prepare(
+          `INSERT INTO skill_patches_fts (id, repo, group_key, title, file_patterns, patch_text)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          patch.id,
+          cjkBigramize(patch.repo),
+          cjkBigramize(patch.groupKey),
+          cjkBigramize(patch.title),
+          cjkBigramize(patch.filePatterns.join(' ')),
+          cjkBigramize(patch.patchText),
+        )
+    }
+  }
+
+  #backfillPatchTerms(): void {
+    const missingTerms = this.#db
+      .prepare(
+        `SELECT p.* FROM skill_patches p
+         WHERE NOT EXISTS (SELECT 1 FROM skill_patch_terms t WHERE t.patch_id = p.id)`,
+      )
+      .all() as SkillPatchRow[]
+    for (const row of missingTerms) {
+      this.#syncPatchIndices(rowToSkillPatch(row))
+    }
+    if (this.ftsAvailable) {
+      const missingFts = this.#db
+        .prepare(
+          `SELECT p.* FROM skill_patches p
+           WHERE NOT EXISTS (SELECT 1 FROM skill_patches_fts f WHERE f.id = p.id)`,
+        )
+        .all() as SkillPatchRow[]
+      for (const row of missingFts) {
+        this.#syncPatchIndices(rowToSkillPatch(row))
+      }
+    }
+  }
+
+  getPatchById(id: string): SkillPatchRecord | null {
+    const row = this.#db.prepare('SELECT * FROM skill_patches WHERE id = ?').get(id) as SkillPatchRow | undefined
+    return row ? rowToSkillPatch(row) : null
+  }
+
+  extractProceduralCandidates(
+    samples: readonly ContrastiveTrajectorySample[],
+    options: ExtractProceduralOptions = {},
+  ): ExtractProceduralResult {
+    const minGroupSize = Math.max(1, Math.floor(options.minGroupSize ?? 2))
+    const minMeanScoreGap = options.minMeanScoreGap ?? 0.25
+    const highThreshold = options.highThreshold ?? 0.75
+    const lowThreshold = options.lowThreshold ?? 0.45
+    const maxChars = Math.max(120, Math.min(DEFAULT_MAX_PATCH_CHARS, Math.floor(options.maxChars ?? DEFAULT_MAX_PATCH_CHARS)))
+
+    for (let i = 0; i < samples.length; i += 1) {
+      if (typeof samples[i]?.score !== 'number' || !Number.isFinite(samples[i].score)) {
+        throw new Error(`Invalid sample[${i}].score: expected finite number`)
+      }
+    }
+
+    const high = samples.filter(s => s.score >= highThreshold)
+    const low = samples.filter(s => s.score <= lowThreshold)
+
+    const highMean =
+      high.length > 0 ? Number((high.reduce((s, item) => s + item.score, 0) / high.length).toFixed(6)) : 0
+    const lowMean =
+      low.length > 0 ? Number((low.reduce((s, item) => s + item.score, 0) / low.length).toFixed(6)) : 0
+    const gap = Number((highMean - lowMean).toFixed(6))
+
+    if (high.length < minGroupSize || low.length < minGroupSize) {
+      return {
+        eligible: false,
+        reason: 'insufficient_samples',
+        highCount: high.length,
+        lowCount: low.length,
+        highMean,
+        lowMean,
+        gap,
+        retained: [],
+        patches: [],
+      }
+    }
+
+    if (gap < minMeanScoreGap) {
+      return {
+        eligible: false,
+        reason: 'insufficient_score_gap',
+        highCount: high.length,
+        lowCount: low.length,
+        highMean,
+        lowMean,
+        gap,
+        retained: [],
+        patches: [],
+      }
+    }
+
+    const defaultRepo = options.repo?.trim() ?? ''
+    const retained: RetainLessonResult[] = []
+    const groupedLessons = new Map<string, { repo: string; groupKey: string; lessons: LessonRecord[]; highAnchors: string[] }>()
+
+    const highAnchorsAll = high
+      .map(s => String(s.ruleText ?? s.summary ?? '').trim())
+      .filter(Boolean)
+      .slice(0, 3)
+
+    for (const item of low) {
+      const repo = item.repo?.trim() || defaultRepo
+      const rawRule = String(item.ruleText ?? item.summary ?? item.errorSignature ?? '').trim()
+      if (!rawRule) continue
+      const ruleText = rawRule.toLowerCase().startsWith('avoid')
+        ? rawRule
+        : `Avoid low-score failure pattern: ${rawRule}`
+      const errorSignature = String(item.errorSignature ?? item.groupKey ?? 'CONTRASTIVE_GUARDRAIL').trim()
+      const filePatterns = normalizeStringList(item.filePatterns)
+      const saved = this.retain({
+        repo,
+        errorSignature,
+        ruleText,
+        filePatterns,
+        sourceSha: item.sourceSha ?? '',
+        status: 'candidate',
+      })
+      retained.push(saved)
+
+      const groupKey = (item.groupKey?.trim() || deriveGroupKey(saved)).toLowerCase()
+      const mapKey = `${repo}::${groupKey}`
+      const existing = groupedLessons.get(mapKey)
+      if (existing) {
+        if (!existing.lessons.some(l => l.id === saved.id)) {
+          existing.lessons.push(saved)
+        }
+      } else {
+        groupedLessons.set(mapKey, {
+          repo,
+          groupKey,
+          lessons: [saved],
+          highAnchors: highAnchorsAll,
+        })
+      }
+    }
+
+    const nowIso = new Date().toISOString()
+    const patches: SkillPatchRecord[] = []
+    for (const group of groupedLessons.values()) {
+      const rendered = renderPatchBody(group.repo, group.groupKey, group.lessons, maxChars)
+      const anchorNote =
+        group.highAnchors.length > 0 ? `\n\n### High-Score Anchors\n- ${group.highAnchors.join('\n- ')}` : ''
+      const patchText = truncateToMaxChars(`${rendered.text}${anchorNote}`, maxChars)
+      const lessonIds = rendered.included.map(l => l.id)
+      const patterns = normalizeStringList(rendered.included.flatMap(l => l.filePatterns))
+      const patchId = `sp-${sha256Hex(`${group.repo}:${group.groupKey}:${lessonIds.join(',')}`).slice(0, 12)}`
+      const title = `Skill Patch: ${group.groupKey}`
+
+      const existingRow = this.#db
+        .prepare('SELECT * FROM skill_patches WHERE id = ?')
+        .get(patchId) as SkillPatchRow | undefined
+
+      if (existingRow) {
+        this.#db
+          .prepare(
+            `UPDATE skill_patches
+             SET title = ?, patch_text = ?, file_patterns_json = ?, source_lesson_ids_json = ?,
+                 high_mean = ?, low_mean = ?, score_gap = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(
+            title,
+            patchText,
+            JSON.stringify(patterns),
+            JSON.stringify(lessonIds),
+            highMean,
+            lowMean,
+            gap,
+            nowIso,
+            patchId,
+          )
+      } else {
+        this.#db
+          .prepare(
+            `INSERT INTO skill_patches (
+               id, repo, group_key, title, patch_text, file_patterns_json, source_lesson_ids_json,
+               high_mean, low_mean, score_gap, ab_verified, ab_delta, ab_summary_json,
+               status, mounted_at, rolled_back_at, rollback_reason, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, '{}', 'candidate', NULL, NULL, NULL, ?, ?)`,
+          )
+          .run(
+            patchId,
+            group.repo,
+            group.groupKey,
+            title,
+            patchText,
+            JSON.stringify(patterns),
+            JSON.stringify(lessonIds),
+            highMean,
+            lowMean,
+            gap,
+            nowIso,
+            nowIso,
+          )
+      }
+
+      const savedRow = this.#db.prepare('SELECT * FROM skill_patches WHERE id = ?').get(patchId) as SkillPatchRow
+      const savedPatch = rowToSkillPatch(savedRow)
+      this.#syncPatchIndices(savedPatch)
+      patches.push(savedPatch)
+    }
+
+    return {
+      eligible: true,
+      reason: 'extracted',
+      highCount: high.length,
+      lowCount: low.length,
+      highMean,
+      lowMean,
+      gap,
+      retained,
+      patches,
+    }
+  }
+
+  verifyPatchPairedAB(
+    patchId: string,
+    pairs: readonly PairedAbCase[],
+    options: { minMeanDelta?: number } = {},
+  ): VerifyPatchAbResult {
+    const existing = this.getPatchById(patchId)
+    if (!existing) {
+      throw new Error(`Unknown skill patch: ${patchId}`)
+    }
+    if (!Array.isArray(pairs) || pairs.length === 0) {
+      throw new Error('verifyPatchPairedAB requires at least 1 paired A/B case')
+    }
+    const minMeanDelta = options.minMeanDelta ?? 0.05
+
+    let regressions = 0
+    const deltas: number[] = []
+    for (let i = 0; i < pairs.length; i += 1) {
+      const p = pairs[i]
+      if (
+        typeof p.baselineScore !== 'number' ||
+        !Number.isFinite(p.baselineScore) ||
+        typeof p.treatmentScore !== 'number' ||
+        !Number.isFinite(p.treatmentScore)
+      ) {
+        throw new Error(`Invalid paired A/B scores at index ${i}`)
+      }
+      const delta = p.treatmentScore - p.baselineScore
+      deltas.push(delta)
+      if (p.regression === true || p.treatmentScore < p.baselineScore) {
+        regressions += 1
+      }
+    }
+
+    const meanDelta = Number((deltas.reduce((s, d) => s + d, 0) / deltas.length).toFixed(6))
+    const minDelta = Number(Math.min(...deltas).toFixed(6))
+    const passed = regressions === 0 && meanDelta >= minMeanDelta
+    const reason =
+      regressions > 0
+        ? 'individual_regression_detected'
+        : meanDelta < minMeanDelta
+          ? 'insufficient_mean_delta'
+          : 'ab_verified'
+
+    const nowIso = new Date().toISOString()
+    const summary = {
+      passed,
+      reason,
+      cases: pairs.length,
+      regressions,
+      meanDelta,
+      minDelta,
+      minMeanDelta,
+      verifiedAtIso: nowIso,
+    }
+
+    this.#db
+      .prepare(
+        `UPDATE skill_patches
+         SET ab_verified = ?, ab_delta = ?, ab_summary_json = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(passed ? 1 : 0, meanDelta, JSON.stringify(summary), nowIso, patchId)
+
+    const updated = this.getPatchById(patchId)!
+    return {
+      patch: updated,
+      passed,
+      reason,
+      cases: pairs.length,
+      regressions,
+      meanDelta,
+      minDelta,
+    }
+  }
+
+  mountPatch(patchId: string, options: { force?: boolean } = {}): SkillPatchRecord {
+    const existing = this.getPatchById(patchId)
+    if (!existing) {
+      throw new Error(`Unknown skill patch: ${patchId}`)
+    }
+    if (!existing.abVerified && options.force !== true) {
+      throw new Error(`Cannot mount skill patch ${patchId}: paired A/B verification required (pass force: true to override)`)
+    }
+    const nowIso = new Date().toISOString()
+    this.#db
+      .prepare(
+        `UPDATE skill_patches
+         SET status = 'mounted', mounted_at = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(nowIso, nowIso, patchId)
+    return this.getPatchById(patchId)!
+  }
+
+  unmountPatch(patchId: string): SkillPatchRecord {
+    const existing = this.getPatchById(patchId)
+    if (!existing) {
+      throw new Error(`Unknown skill patch: ${patchId}`)
+    }
+    const nowIso = new Date().toISOString()
+    this.#db
+      .prepare(
+        `UPDATE skill_patches
+         SET status = 'disabled', updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(nowIso, patchId)
+    return this.getPatchById(patchId)!
+  }
+
+  rollbackPatch(patchId: string, reason = 'manual_rollback'): SkillPatchRecord {
+    const existing = this.getPatchById(patchId)
+    if (!existing) {
+      throw new Error(`Unknown skill patch: ${patchId}`)
+    }
+    const nowIso = new Date().toISOString()
+    const cleanReason = reason.trim() || 'manual_rollback'
+    this.#db
+      .prepare(
+        `UPDATE skill_patches
+         SET status = 'rolled_back', rolled_back_at = ?, rollback_reason = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(nowIso, cleanReason, nowIso, patchId)
+    return this.getPatchById(patchId)!
+  }
+
+  listPatches(filter: { repo?: string; status?: SkillPatchStatus } = {}): SkillPatchRecord[] {
+    const clauses: string[] = []
+    const params: string[] = []
+    if (filter.repo?.trim()) {
+      clauses.push('repo = ?')
+      params.push(filter.repo.trim())
+    }
+    if (filter.status) {
+      clauses.push('status = ?')
+      params.push(filter.status)
+    }
+    const whereClause = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
+    const rows = this.#db
+      .prepare(`SELECT * FROM skill_patches ${whereClause} ORDER BY updated_at DESC, id ASC`)
+      .all(...params) as SkillPatchRow[]
+    return rows.map(rowToSkillPatch)
+  }
+
+  recallMountedPatches(options: RecallMountedPatchesOptions = {}): RecallMountedPatchesResult {
+    const maxItems = Math.max(1, Math.min(100, Math.floor(options.maxItems ?? DEFAULT_RECALL_MAX_ITEMS)))
+    const maxChars = Math.max(0, Math.floor(options.maxChars ?? DEFAULT_RECALL_MAX_CHARS))
+    const repoFilter = options.repo?.trim() || ''
+    const targetPaths = normalizeStringList(options.paths)
+    const cleanQuery = String(options.query ?? '').trim()
+    const queryTokens = tokenize(`${cleanQuery} ${targetPaths.join(' ')}`)
+
+    const baseClauses = ["p.status = 'mounted'"]
+    const baseParams: string[] = []
+    if (repoFilter) {
+      baseClauses.push('p.repo = ?')
+      baseParams.push(repoFilter)
+    }
+
+    let mode: 'fts5' | 'fallback_index' = this.ftsAvailable ? 'fts5' : 'fallback_index'
+    const textScores = new Map<string, number>()
+
+    if (mode === 'fts5' && queryTokens.length > 0) {
+      const ftsQuery = buildFtsQuery(queryTokens)
+      try {
+        const ftsRows = this.#db
+          .prepare(
+            `SELECT p.id, bm25(skill_patches_fts, 0.0, 0.5, 1.5, 1.5, 1.5, 1.0) AS rank
+             FROM skill_patches_fts f
+             JOIN skill_patches p ON p.id = f.id
+             WHERE ${baseClauses.join(' AND ')} AND skill_patches_fts MATCH ?`,
+          )
+          .all(...baseParams, ftsQuery) as Array<{ id: string; rank: number }>
+        for (const r of ftsRows) {
+          textScores.set(r.id, Math.max(0.01, -Number(r.rank) + 1))
+        }
+      } catch {
+        mode = 'fallback_index'
+      }
+    }
+
+    if (mode === 'fallback_index' && queryTokens.length > 0) {
+      const placeholders = queryTokens.map(() => '?').join(', ')
+      const idxRows = this.#db
+        .prepare(
+          `SELECT p.id, COUNT(DISTINCT t.term) AS matched_terms
+           FROM skill_patches p
+           JOIN skill_patch_terms t ON t.patch_id = p.id
+           WHERE ${baseClauses.join(' AND ')} AND t.term IN (${placeholders})
+           GROUP BY p.id`,
+        )
+        .all(...baseParams, ...queryTokens) as Array<{ id: string; matched_terms: number }>
+      for (const r of idxRows) {
+        textScores.set(r.id, Number(r.matched_terms) * 1.5)
+      }
+    }
+
+    const mountedRows = this.#db
+      .prepare(`SELECT p.* FROM skill_patches p WHERE ${baseClauses.join(' AND ')} ORDER BY p.ab_delta DESC, p.updated_at DESC, p.id ASC`)
+      .all(...baseParams) as SkillPatchRow[]
+    const mounted = mountedRows.map(rowToSkillPatch)
+
+    if (mounted.length === 0 || maxChars <= 0) {
+      return { mode, items: [], totalChars: 0, truncated: false, text: '' }
+    }
+
+    const hasCriteria = queryTokens.length > 0 || targetPaths.length > 0
+    const scored: Array<{ patch: SkillPatchRecord; score: number }> = []
+    for (const patch of mounted) {
+      const baseScore = textScores.get(patch.id) ?? 0
+      let pathScore = 0
+      if (targetPaths.length > 0 && patch.filePatterns.length > 0) {
+        let matched = 0
+        for (const tp of targetPaths) {
+          if (patch.filePatterns.some(pat => pathMatchesPattern(tp, pat))) matched += 1
+        }
+        if (matched > 0) pathScore = 3 + matched
+      }
+      const total = Number((baseScore + pathScore + Math.max(0, patch.abDelta)).toFixed(6))
+      if (hasCriteria && baseScore <= 0 && pathScore <= 0) continue
+      scored.push({ patch, score: total })
+    }
+
+    scored.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score
+      if (b.patch.abDelta !== a.patch.abDelta) return b.patch.abDelta - a.patch.abDelta
+      return a.patch.id.localeCompare(b.patch.id)
+    })
+
+    const items: RecalledSkillPatch[] = []
+    let usedChars = 0
+    let truncated = false
+    for (const candidate of scored) {
+      if (items.length >= maxItems) {
+        truncated = true
+        break
+      }
+      const sep = items.length > 0 ? 2 : 0
+      if (usedChars + sep + candidate.patch.patchText.length <= maxChars) {
+        items.push({ ...candidate.patch, score: candidate.score })
+        usedChars += sep + candidate.patch.patchText.length
+      } else {
+        if (items.length === 0 && maxChars >= 40) {
+          items.push({
+            ...candidate.patch,
+            patchText: truncateToMaxChars(candidate.patch.patchText, maxChars),
+            score: candidate.score,
+          })
+          usedChars = items[0].patchText.length
+        }
+        truncated = true
+        break
+      }
+    }
+    if (items.length < scored.length) truncated = true
+
+    const text = items.map(item => item.patchText).join('\n\n')
+    return {
+      mode,
+      items,
+      totalChars: text.length,
+      truncated,
+      text,
+    }
+  }
+
+  recordTasteSelection(input: TasteSelectionInput): RecordTasteSelectionResult {
+    const chosenLabel = String(input.chosenLabel ?? '').trim()
+    if (!chosenLabel) {
+      throw new Error('recordTasteSelection requires non-empty chosenLabel')
+    }
+    const repo = String(input.repo ?? '').trim()
+    const domain = normalizeTasteDomain(input.domain ?? 'general')
+    const chosenSummary = String(input.chosenSummary ?? '').trim()
+    const preferredPattern = chosenSummary ? `${chosenLabel}: ${chosenSummary}` : chosenLabel
+    const rationale = String(input.annotation ?? '').trim()
+    const sourceCardId = String(input.cardId ?? '').trim()
+    const nowIso = new Date().toISOString()
+
+    const rejectedLabels = Array.isArray(input.rejectedLabels) ? input.rejectedLabels : []
+    const rejectedSummaries = Array.isArray(input.rejectedSummaries) ? input.rejectedSummaries : []
+    const antiEntries: string[] = []
+    for (let i = 0; i < rejectedLabels.length; i += 1) {
+      const label = String(rejectedLabels[i] ?? '').trim()
+      if (!label) continue
+      const sum = String(rejectedSummaries[i] ?? '').trim()
+      antiEntries.push(sum ? `${label}: ${sum}` : label)
+    }
+    if (antiEntries.length === 0) {
+      antiEntries.push('')
+    }
+
+    const selectExisting = this.#db.prepare(
+      `SELECT * FROM taste_preferences
+       WHERE repo = ? AND domain = ? AND LOWER(preferred_pattern) = LOWER(?) AND LOWER(anti_pattern) = LOWER(?)`,
+    )
+    const records: TastePreferenceRecord[] = []
+
+    for (const antiPattern of antiEntries) {
+      const existing = selectExisting.get(repo, domain, preferredPattern, antiPattern) as TastePreferenceRow | undefined
+      if (existing) {
+        const nextCount = Number(existing.evidence_count) + 1
+        const nextConf = Math.min(0.99, Number((Number(existing.confidence) + 0.1).toFixed(4)))
+        const nextRationale = rationale || existing.rationale
+        const nextCardId = sourceCardId || existing.source_card_id
+        this.#db
+          .prepare(
+            `UPDATE taste_preferences
+             SET rationale = ?, source_card_id = ?, evidence_count = ?, confidence = ?, status = 'active', updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(nextRationale, nextCardId, nextCount, nextConf, nowIso, existing.id)
+        const updated = this.#db
+          .prepare('SELECT * FROM taste_preferences WHERE id = ?')
+          .get(existing.id) as TastePreferenceRow
+        records.push(rowToTastePreference(updated))
+      } else {
+        const id = `taste-${randomUUID().slice(0, 12)}`
+        this.#db
+          .prepare(
+            `INSERT INTO taste_preferences (
+               id, repo, domain, preferred_pattern, anti_pattern, rationale, source_card_id,
+               evidence_count, confidence, status, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0.6, 'active', ?, ?)`,
+          )
+          .run(id, repo, domain, preferredPattern, antiPattern, rationale, sourceCardId, nowIso, nowIso)
+        const inserted = this.#db
+          .prepare('SELECT * FROM taste_preferences WHERE id = ?')
+          .get(id) as TastePreferenceRow
+        records.push(rowToTastePreference(inserted))
+      }
+    }
+
+    const anchors = [...new Set(records.map(r => r.preferredPattern).filter(Boolean))]
+    const antiExamples = [...new Set(records.map(r => r.antiPattern).filter(Boolean))]
+    return { records, anchors, antiExamples }
+  }
+
+  listTaste(
+    filter: { repo?: string; domain?: TasteDomain; status?: TastePreferenceStatus } = {},
+  ): TastePreferenceRecord[] {
+    const clauses: string[] = []
+    const params: string[] = []
+    if (filter.repo?.trim()) {
+      clauses.push('repo = ?')
+      params.push(filter.repo.trim())
+    }
+    if (filter.domain) {
+      clauses.push('domain = ?')
+      params.push(normalizeTasteDomain(filter.domain))
+    }
+    if (filter.status) {
+      clauses.push('status = ?')
+      params.push(normalizeTasteStatus(filter.status))
+    }
+    const whereClause = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
+    const rows = this.#db
+      .prepare(
+        `SELECT * FROM taste_preferences ${whereClause}
+         ORDER BY confidence DESC, evidence_count DESC, updated_at DESC, id ASC`,
+      )
+      .all(...params) as TastePreferenceRow[]
+    return rows.map(rowToTastePreference)
+  }
+
+  recallTaste(options: RecallTasteOptions = {}): RecallTasteResult {
+    const maxItems = Math.max(1, Math.min(100, Math.floor(options.maxItems ?? DEFAULT_RECALL_MAX_ITEMS)))
+    const maxChars = Math.max(0, Math.floor(options.maxChars ?? DEFAULT_RECALL_MAX_CHARS))
+    const allActive = this.listTaste({
+      repo: options.repo,
+      domain: options.domain,
+      status: 'active',
+    })
+    if (allActive.length === 0 || maxChars <= 0) {
+      return { items: [], anchors: [], antiExamples: [], totalChars: 0, truncated: false, text: '' }
+    }
+
+    const queryTokens = tokenize(String(options.query ?? ''))
+    const ranked = allActive
+      .map(item => {
+        let boost = 0
+        if (queryTokens.length > 0) {
+          const docTokens = new Set(
+            tokenize(`${item.domain} ${item.preferredPattern} ${item.antiPattern} ${item.rationale}`),
+          )
+          for (const qt of queryTokens) {
+            if (docTokens.has(qt)) boost += 1
+          }
+        }
+        return { item, boost }
+      })
+      .filter(entry => queryTokens.length === 0 || entry.boost > 0)
+      .sort((a, b) => {
+        if (b.boost !== a.boost) return b.boost - a.boost
+        if (b.item.confidence !== a.item.confidence) return b.item.confidence - a.item.confidence
+        if (b.item.evidenceCount !== a.item.evidenceCount) return b.item.evidenceCount - a.item.evidenceCount
+        return b.item.updatedAt.localeCompare(a.item.updatedAt)
+      })
+
+    const items: TastePreferenceRecord[] = []
+    const lines: string[] = []
+    let usedChars = 0
+    let truncated = false
+    for (const entry of ranked) {
+      if (items.length >= maxItems) {
+        truncated = true
+        break
+      }
+      const antiPart = entry.item.antiPattern ? ` | avoid: ${entry.item.antiPattern}` : ''
+      const line = `- [${entry.item.domain}, conf=${entry.item.confidence}] prefer: ${entry.item.preferredPattern}${antiPart}`
+      const sep = lines.length > 0 ? 1 : 0
+      if (usedChars + sep + line.length <= maxChars) {
+        items.push(entry.item)
+        lines.push(line)
+        usedChars += sep + line.length
+      } else {
+        truncated = true
+        break
+      }
+    }
+    if (items.length < ranked.length) truncated = true
+
+    const text = lines.join('\n')
+    const anchors = [...new Set(items.map(i => i.preferredPattern).filter(Boolean))]
+    const antiExamples = [...new Set(items.map(i => i.antiPattern).filter(Boolean))]
+    return { items, anchors, antiExamples, totalChars: text.length, truncated, text }
+  }
+
+  retireTaste(id: string): TastePreferenceRecord {
+    const existing = this.#db
+      .prepare('SELECT * FROM taste_preferences WHERE id = ?')
+      .get(id) as TastePreferenceRow | undefined
+    if (!existing) {
+      throw new Error(`Unknown taste preference: ${id}`)
+    }
+    const nowIso = new Date().toISOString()
+    this.#db
+      .prepare("UPDATE taste_preferences SET status = 'retired', updated_at = ? WHERE id = ?")
+      .run(nowIso, id)
+    const updated = this.#db
+      .prepare('SELECT * FROM taste_preferences WHERE id = ?')
+      .get(id) as TastePreferenceRow
+    return rowToTastePreference(updated)
   }
 
   getById(id: string): LessonRecord | null {
@@ -1519,6 +2566,15 @@ function runCli(): void {
       'no-disk-check': { type: 'boolean' },
       'include-deprecated': { type: 'boolean' },
       'include-promoted': { type: 'boolean' },
+      force: { type: 'boolean' },
+      reason: { type: 'string' },
+      cases: { type: 'string' },
+      'min-delta': { type: 'string' },
+      domain: { type: 'string' },
+      chosen: { type: 'string' },
+      rejected: { type: 'string' },
+      annotation: { type: 'string' },
+      'card-id': { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   })
@@ -1526,7 +2582,7 @@ function runCli(): void {
   if (values.help) {
     process.stdout.write(
       [
-        'Usage: node runtime/memory.mts <retain|ingest-blackboard|recall|compile|prune|stats> [options]',
+        'Usage: node runtime/memory.mts <retain|ingest-blackboard|recall|compile|prune|stats|patches|mount-patch|unmount-patch|rollback-patch|ab-verify|taste-record|taste-recall|taste-list|taste-retire> [options]',
         '  --db <path>                  SQLite DB path (or RSI_MEMORY_DB)',
         '  --repo, --root <dir>         Repository path/identifier',
         '  --bb-db <path>               Explicit blackboard SQLite DB path',
@@ -1535,15 +2591,25 @@ function runCli(): void {
         '  --files, --patterns <csv>    Comma-separated file patterns',
         '  --fingerprint <fp>           Explicit deduplication fingerprint',
         '  --sha, --source-sha <sha>    Source commit SHA',
-        '  --status <st>                candidate | promoted | deprecated',
-        '  --json <json>                JSON lesson payload for retain',
-        '  --query <text>               Search query for recall',
+        '  --status <st>                candidate | promoted | deprecated | mounted | disabled | rolled_back',
+        '  --json <json>                JSON payload (or @file)',
+        '  --query <text>               Search query for recall / taste-recall',
         '  --paths <csv>                Target paths for recall',
         '  --max-chars <n>              Max character cap (recall / compile)',
         '  --max-items <n>              Max returned items (recall)',
         '  --min-hits <n>               Min hitCount for compile (default: 2)',
         '  --ttl-days <n>               TTL days for prune (default: 30)',
         '  --dry-run                    Preview prune without modifying DB',
+        '  --id <id>                    Target patch or taste preference id',
+        '  --force                      Force mount without A/B verification',
+        '  --reason <text>              Rollback reason',
+        '  --cases <json|@file>         Paired A/B test cases JSON array',
+        '  --min-delta <n>              Min mean A/B score delta (default: 0.05)',
+        '  --domain <domain>            Taste domain (ui|architecture|code_style|copy|workflow|general)',
+        '  --chosen <label>             Chosen option label for taste-record',
+        '  --rejected <csv>             Comma-separated rejected labels for taste-record',
+        '  --annotation <text>          Rationale annotation for taste-record',
+        '  --card-id <id>               Source inbox card id for taste-record',
       ].join('\n') + '\n',
     )
     return
@@ -1638,6 +2704,117 @@ function runCli(): void {
     if (cmd === 'stats') {
       const result = store.stats({ repo })
       process.stdout.write(`${JSON.stringify({ ok: true, ...result })}\n`)
+      return
+    }
+
+    if (cmd === 'patches') {
+      const patches = store.listPatches({
+        repo,
+        status: values.status ? normalizePatchStatus(values.status) : undefined,
+      })
+      process.stdout.write(`${JSON.stringify({ ok: true, dbPath: store.dbPath, patches })}\n`)
+      return
+    }
+
+    if (cmd === 'mount-patch') {
+      const patchId = values.id ?? positionals[1] ?? ''
+      if (!patchId) throw new Error('mount-patch requires --id <patch_id>')
+      const patch = store.mountPatch(patchId, { force: Boolean(values.force) })
+      process.stdout.write(`${JSON.stringify({ ok: true, dbPath: store.dbPath, patch })}\n`)
+      return
+    }
+
+    if (cmd === 'unmount-patch') {
+      const patchId = values.id ?? positionals[1] ?? ''
+      if (!patchId) throw new Error('unmount-patch requires --id <patch_id>')
+      const patch = store.unmountPatch(patchId)
+      process.stdout.write(`${JSON.stringify({ ok: true, dbPath: store.dbPath, patch })}\n`)
+      return
+    }
+
+    if (cmd === 'rollback-patch') {
+      const patchId = values.id ?? positionals[1] ?? ''
+      if (!patchId) throw new Error('rollback-patch requires --id <patch_id>')
+      const patch = store.rollbackPatch(patchId, values.reason ?? 'manual_rollback')
+      process.stdout.write(`${JSON.stringify({ ok: true, dbPath: store.dbPath, patch })}\n`)
+      return
+    }
+
+    if (cmd === 'ab-verify') {
+      const patchId = values.id ?? positionals[1] ?? ''
+      if (!patchId) throw new Error('ab-verify requires --id <patch_id>')
+      const rawCases = values.cases ?? values.json ?? ''
+      if (!rawCases) throw new Error('ab-verify requires --cases <json|@file>')
+      const casesText = rawCases.trim().startsWith('@')
+        ? readFileSync(resolve(rawCases.trim().slice(1)), 'utf8')
+        : rawCases
+      const cases = JSON.parse(casesText) as PairedAbCase[]
+      const result = store.verifyPatchPairedAB(patchId, cases, {
+        minMeanDelta: values['min-delta'] ? Number(values['min-delta']) : undefined,
+      })
+      process.stdout.write(`${JSON.stringify({ ok: true, dbPath: store.dbPath, ...result })}\n`)
+      return
+    }
+
+    if (cmd === 'taste-record') {
+      let input: TasteSelectionInput
+      if (values.json) {
+        const jsonText = values.json.trim().startsWith('@')
+          ? readFileSync(resolve(values.json.trim().slice(1)), 'utf8')
+          : values.json
+        const parsed = JSON.parse(jsonText) as Partial<TasteSelectionInput>
+        input = {
+          repo: repo ?? parsed.repo,
+          domain: values.domain ? normalizeTasteDomain(values.domain) : parsed.domain,
+          chosenLabel: values.chosen ?? parsed.chosenLabel ?? '',
+          rejectedLabels: values.rejected ? splitCsv(values.rejected) : parsed.rejectedLabels,
+          chosenSummary: parsed.chosenSummary,
+          rejectedSummaries: parsed.rejectedSummaries,
+          annotation: values.annotation ?? parsed.annotation,
+          cardId: values['card-id'] ?? parsed.cardId,
+        }
+      } else {
+        input = {
+          repo,
+          domain: values.domain ? normalizeTasteDomain(values.domain) : undefined,
+          chosenLabel: values.chosen ?? positionals[1] ?? '',
+          rejectedLabels: splitCsv(values.rejected),
+          annotation: values.annotation,
+          cardId: values['card-id'],
+        }
+      }
+      const result = store.recordTasteSelection(input)
+      process.stdout.write(`${JSON.stringify({ ok: true, dbPath: store.dbPath, ...result })}\n`)
+      return
+    }
+
+    if (cmd === 'taste-recall') {
+      const result = store.recallTaste({
+        repo,
+        domain: values.domain ? normalizeTasteDomain(values.domain) : undefined,
+        query: values.query ?? positionals[1] ?? '',
+        maxItems: values['max-items'] ? Number(values['max-items']) : undefined,
+        maxChars: values['max-chars'] ? Number(values['max-chars']) : undefined,
+      })
+      process.stdout.write(`${JSON.stringify({ ok: true, dbPath: store.dbPath, ...result })}\n`)
+      return
+    }
+
+    if (cmd === 'taste-list') {
+      const items = store.listTaste({
+        repo,
+        domain: values.domain ? normalizeTasteDomain(values.domain) : undefined,
+        status: values.status ? normalizeTasteStatus(values.status) : undefined,
+      })
+      process.stdout.write(`${JSON.stringify({ ok: true, dbPath: store.dbPath, items })}\n`)
+      return
+    }
+
+    if (cmd === 'taste-retire') {
+      const id = values.id ?? positionals[1] ?? ''
+      if (!id) throw new Error('taste-retire requires --id <taste_id>')
+      const item = store.retireTaste(id)
+      process.stdout.write(`${JSON.stringify({ ok: true, dbPath: store.dbPath, item })}\n`)
       return
     }
 

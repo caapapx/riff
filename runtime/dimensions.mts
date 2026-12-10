@@ -55,6 +55,7 @@ export const CI_FAILURE_CLASSES = [
   'baseline_failure',
   'flaky_test',
   'env_unreachable',
+  'harness_pipeline_fault',
 ] as const
 export type CiFailureClass = (typeof CI_FAILURE_CLASSES)[number]
 

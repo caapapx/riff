@@ -348,6 +348,13 @@ DeliveryStore(Path(database)).advance(run, operations={'publish': Operation('iso
         self.assertEqual(ready.category, 'ready')
         self.assertFalse(ready.is_code_failure)
 
+        for fault_reason in ('harness_pipeline_fault', 'harness_pipeline_fault:worktree-cleanup', 'harness_fault:sqlite-lock'):
+            with self.subTest(reason=fault_reason):
+                fault = classify_readiness_blocker(fault_reason)
+                self.assertEqual(fault.category, 'harness_pipeline_fault')
+                self.assertFalse(fault.is_code_failure)
+                self.assertFalse(fault.can_degrade_offline)
+
     def test_delivery_window_enforces_matrix_and_hard_redlines(self):
         window = DeliveryWindow(
             ref='win-fix-01',
