@@ -1,3 +1,4 @@
+import { riffMarkClientData } from './riff-mark.mts'
 import { WATCH_WEB_CLIENT_JS } from './watch-web-client.mts'
 import { WATCH_WEB_CSS } from './watch-web-styles.mts'
 
@@ -8,7 +9,7 @@ export function renderWatchWebHtml(): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>Ø RSI · Orbital Halftone Mission Control</title>
+<title>riff · Control Tower</title>
 <style>
 ${WATCH_WEB_CSS}
 </style>
@@ -22,9 +23,9 @@ ${WATCH_WEB_CSS}
 <div class="app-shell">
   <header class="topbar">
     <div class="brand-group">
-      <canvas id="brand-helix" class="brand-helix" width="56" height="56" aria-hidden="true"></canvas>
+      <canvas id="brand-mark" class="brand-mark" width="56" height="56" title="riff" aria-hidden="true"></canvas>
       <div class="brand-title">
-        <strong id="brand-name">RSI ORBITAL</strong>
+        <strong id="brand-name">riff</strong>
         <span id="brand-sub" class="mono">connecting...</span>
       </div>
     </div>
@@ -132,6 +133,7 @@ ${WATCH_WEB_CSS}
 <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 
 <script>
+window.__RIFF_MARK__ = ${JSON.stringify(riffMarkClientData())};
 ${WATCH_WEB_CLIENT_JS}
 </script>
 </body>

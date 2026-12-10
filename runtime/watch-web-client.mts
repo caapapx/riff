@@ -282,49 +282,61 @@ export const WATCH_WEB_CLIENT_JS = String.raw`(() => {
     };
   }
 
-  const helixCanvas = document.getElementById('brand-helix');
-  const helixCtx = helixCanvas ? helixCanvas.getContext('2d') : null;
-  if (helixCtx) helixCtx.setTransform(2, 0, 0, 2, 0, 0);
-
-  function drawBrandHelix() {
-    if (!helixCtx) return;
-    helixCtx.clearRect(0, 0, 28, 28);
-    const phase = reduceMotionQuery.matches ? 0.6 : tick * 0.055;
-    const tilt = -0.62;
-    const cosT = Math.cos(tilt);
-    const sinT = Math.sin(tilt);
-    const toPx = (lx, ly) => ({
-      x: Math.round(14 + lx * cosT - ly * sinT),
-      y: Math.round(14 + lx * sinT + ly * cosT),
+  // ── riff mark: pixel bars on the shared swing beat ─────────────────────
+  // Idle: the swing loop. Hover: double time. Click: an accent hit that lifts
+  // every bar and throws the brass spark. Reduced motion holds the rest pose.
+  const RIFF = window.__RIFF_MARK__ || null;
+  const markCanvas = document.getElementById('brand-mark');
+  const markCtx = markCanvas && RIFF ? markCanvas.getContext('2d') : null;
+  const markCell = markCanvas && RIFF ? markCanvas.width / RIFF.grid : 1;
+  let markPhase = 0;
+  let markLast = 0;
+  let markHover = false;
+  let markAccentUntil = 0;
+  if (markCanvas && RIFF) {
+    markCanvas.addEventListener('pointerenter', () => { markHover = true; });
+    markCanvas.addEventListener('pointerleave', () => { markHover = false; });
+    markCanvas.addEventListener('click', () => {
+      markAccentUntil = performance.now() + RIFF.stepMs * 6;
+      if (reduceMotionQuery.matches) drawRiffMark();
     });
-    const dots = [];
-    for (let i = -5; i <= 5; i++) {
-      const ly = i * 2.15;
-      const a = i * 0.52 + phase;
-      const lx1 = Math.sin(a) * 4.4;
-      const z1 = Math.cos(a);
-      const lx2 = Math.sin(a + Math.PI) * 4.4;
-      const z2 = Math.cos(a + Math.PI);
-      if (i % 2 === 0) {
-        for (const f of [0.25, 0.5, 0.75]) {
-          const rp = toPx(lx1 + (lx2 - lx1) * f, ly);
-          dots.push({ x: rp.x, y: rp.y, z: -0.4, s: 1.3, a: 0.28 });
+  }
+
+  function drawRiffMark() {
+    if (!markCtx) return;
+    const now = performance.now();
+    const still = reduceMotionQuery.matches;
+    if (!still && markLast) markPhase += (now - markLast) / (RIFF.stepMs / (markHover ? 2 : 1));
+    markLast = now;
+    const step = still ? -1 : ((Math.floor(markPhase) % RIFF.steps) + RIFF.steps) % RIFF.steps;
+    const accent = now < markAccentUntil;
+    const c = markCell;
+    markCtx.clearRect(0, 0, markCanvas.width, markCanvas.height);
+    RIFF.bars.forEach((bar, b) => {
+      const base = step < 0 ? 0 : RIFF.beat[b][step];
+      const lift = accent ? Math.max(base, 0) + 1 : base;
+      const up = Math.max(0, lift);
+      const top = bar.bottom - RIFF.shape.length + 1;
+      markCtx.fillStyle = bar.accent ? RIFF.colors.brass : RIFF.colors.ivory;
+      markCtx.globalAlpha = lift > 0 ? 1 : 0.88;
+      RIFF.shape.forEach((span, row) => {
+        if (row === 0 && lift < 0) return;
+        for (let x = span[0]; x <= span[1]; x++) {
+          markCtx.fillRect((bar.x + x) * c, (top + row - up) * c, c, c);
         }
-      }
-      const p1 = toPx(lx1, ly);
-      const p2 = toPx(lx2, ly);
-      dots.push({ x: p1.x, y: p1.y, z: z1, s: z1 > 0 ? 2 : 1.6, a: z1 > 0 ? 0.68 + z1 * 0.32 : 0.24 + (z1 + 1) * 0.22 });
-      dots.push({ x: p2.x, y: p2.y, z: z2, s: z2 > 0 ? 2 : 1.6, a: z2 > 0 ? 0.68 + z2 * 0.32 : 0.24 + (z2 + 1) * 0.22 });
+      });
+    });
+    const spark = accent ? { dy: 5, alpha: 1 } : RIFF.spark.find(k => k.step === step);
+    if (spark) {
+      markCtx.globalAlpha = spark.alpha;
+      markCtx.fillStyle = RIFF.colors.brass;
+      markCtx.fillRect(RIFF.sparkOrigin.x * c, (RIFF.sparkOrigin.y - spark.dy) * c, c, c);
     }
-    dots.sort((a, b) => a.z - b.z);
-    for (const d of dots) {
-      helixCtx.fillStyle = 'rgba(255, 255, 255,' + d.a.toFixed(2) + ')';
-      helixCtx.fillRect(d.x - d.s * 0.5, d.y - d.s * 0.5, d.s, d.s);
-    }
+    markCtx.globalAlpha = 1;
   }
 
   function drawOrbitalFrame() {
-    drawBrandHelix();
+    drawRiffMark();
     const w = window.innerWidth;
     const h = window.innerHeight;
     if (w > 0 && h > 0) {
@@ -832,7 +844,7 @@ export const WATCH_WEB_CLIENT_JS = String.raw`(() => {
     if (!d) return;
     const snap = d.snapshot;
     const score = d.healthScore;
-    document.getElementById('brand-name').textContent = t('RSI ORBITAL', 'RSI ORBITAL');
+    document.getElementById('brand-name').textContent = 'riff';
     document.getElementById('brand-sub').textContent = (snap.repoRoot.split('/').pop() || 'repo') + ' · ' + (snap.branch || 'HEAD');
     document.getElementById('tab-ops').textContent = t('01 控台', '01 OPS');
     document.getElementById('tab-cost').textContent = t('02 成本', '02 COST');

@@ -12,7 +12,7 @@ import { appendDailyMetricsSample, loadDailyMetrics, resolveDailyMetricsPath, su
 import { GenericHostFollower, parseHostTranscriptLine, scanHostsForRepo } from './watch-hosts.mts'
 import { createTailState, deriveKimiAgentEvidence, discoverKimiSession, parseKimiWireLine, readTailLines, writeSnapshotCache } from './watch-kimi.mts'
 import { WatchEngine, gateStatusLabel, summarizeGateChecks } from './watch-model.mts'
-import { buildDnaHelixBanner, computeHealthScore, diffFrameLines, displayWidth, hitTest, parseMouseInput, renderTuiFrame, renderTuiLayout, stripAnsi, wrapWidth } from './watch-tui.mts'
+import { buildRiffBeatBanner, computeHealthScore, diffFrameLines, displayWidth, hitTest, parseMouseInput, renderTuiFrame, renderTuiLayout, stripAnsi, wrapWidth } from './watch-tui.mts'
 import { mergeMagpieSessionsIntoHostScan, parseMagpieQuotaJson, parseMagpieSessionsJson, parseMagpieUsageCsv } from './watch-magpie.mts'
 import { computeWebHealthScore, startWatchWebServer } from './watch-web.mts'
 
@@ -472,20 +472,22 @@ test('watch-brands resolves Magpie harness/model icons and watch-tui renders spi
     })
     assert.ok(out.frame.includes('\x1b[48;2;46;62;92m'), 'initial active pill / tab slate-blue bg missing')
     assert.ok(stripAnsi(out.frame).includes(` ${expectedSpinners[tick]} Code `), `missing spinner ${expectedSpinners[tick]}`)
-    assert.ok(/[\u2801-\u28ff]{10,}/.test(stripAnsi(out.frame)), 'missing Braille DNA double-helix matrix banner')
+    assert.ok((stripAnsi(out.frame).match(/[\u2801-\u28ff]/g) ?? []).length >= 10, 'missing Braille riff beat strip')
     assert.ok(stripAnsi(out.frame).includes('Google ^ AGY'))
     assert.ok(stripAnsi(out.frame).includes('Health ●'))
     assert.ok(stripAnsi(out.frame).includes('╌'))
     assert.equal(stripAnsi(out.frame).includes('+---'), false, 'borderless layout should not draw +--- box frames')
   }
 
-  const h0 = buildDnaHelixBanner(96, 2, 0, true)
-  const h4 = buildDnaHelixBanner(96, 2, 4, true)
+  const h0 = buildRiffBeatBanner(96, 2, 0, true)
+  const h4 = buildRiffBeatBanner(96, 2, 4, true)
   assert.equal(h0.length, 2)
   assert.equal(displayWidth(h0[0]), 96)
   assert.equal(displayWidth(h0[1]), 96)
-  assert.notDeepEqual(h0, h4, 'animated Braille DNA helix should smoothly advance across ticks')
-  assert.deepEqual(buildDnaHelixBanner(84, 1, 0, false), buildDnaHelixBanner(84, 1, 5, false), 'static DNA helix stays frozen across ticks')
+  assert.notDeepEqual(h0, h4, 'animated riff strip should move to the swing beat across ticks')
+  assert.deepEqual(buildRiffBeatBanner(96, 2, 0, true), buildRiffBeatBanner(96, 2, 12, true), 'riff strip loops every 12 steps')
+  assert.ok(h0.join('').includes('\x1b[38;2;240;180;66m') || h4.join('').includes('\x1b[38;2;168;122;44m'), 'brass accent bar missing')
+  assert.deepEqual(buildRiffBeatBanner(84, 1, 0, false), buildRiffBeatBanner(84, 1, 5, false), 'static riff strip stays frozen across ticks')
 
   const fading = renderTuiFrame(snap, { cols: 106, rows: 44, animate: true, animTick: 1, compactView: 'overview', phaseFadeTicks: { weigh: 6 } })
   const settled = renderTuiFrame(snap, { cols: 106, rows: 44, animate: true, animTick: 1, compactView: 'overview', phaseFadeTicks: { weigh: 0 } })
@@ -493,7 +495,7 @@ test('watch-brands resolves Magpie harness/model icons and watch-tui renders spi
 
   const staticFrame = renderTuiFrame(snap, { cols: 84, rows: 26, animate: false, animTick: 0, compactView: 'overview', lang: 'en' })
   assert.ok(stripAnsi(staticFrame).includes(' * Code '))
-  assert.ok(/[\u2801-\u28ff]{10,}/.test(stripAnsi(staticFrame)), 'compact static header keeps 1-row Braille DNA helix')
+  assert.ok((stripAnsi(staticFrame).match(/[\u2801-\u28ff]/g) ?? []).length >= 10, 'compact static header keeps 1-row Braille riff strip')
   assert.ok(computeHealthScore(snap) >= 0 && computeHealthScore(snap) <= 100)
   for (const view of ['ops', 'cost', 'retro'] as const) {
     for (const lang of ['zh', 'en'] as const) {

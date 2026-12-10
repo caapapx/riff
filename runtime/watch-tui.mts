@@ -1,5 +1,6 @@
 import { lerpRgb, resolveHarnessBrand, resolveModelBrand, rgbBg, rgbFg } from './watch-brands.mts'
 import type { RgbTuple } from './watch-brands.mts'
+import { RIFF_BARS, riffLift } from './riff-mark.mts'
 import type { DailyTrendSummary } from './watch-daily.mts'
 import type { HostKind, MultiHostScanResult } from './watch-hosts.mts'
 import type {
@@ -489,100 +490,74 @@ const BAR_GRAD_END: RgbTuple = [92, 226, 156]
 const BRAILLE_L_BITS = [0x01, 0x02, 0x04, 0x40] as const
 const BRAILLE_R_BITS = [0x08, 0x10, 0x20, 0x80] as const
 
+const RIFF_IVORY_REST: RgbTuple = [176, 174, 166]
+const RIFF_IVORY_HIT: RgbTuple = [246, 245, 240]
+const RIFF_BRASS_REST: RgbTuple = [168, 122, 44]
+const RIFF_BRASS_HIT: RgbTuple = [240, 180, 66]
+
+/** Dot columns per phrase: 4 one-cell bars with one-cell gaps, then a rest. */
+const RIFF_PHRASE_DOTS = 20
+/** Steps between neighbouring phrases, so hits roll across like a section. */
+const RIFF_PHRASE_DELAY = 2
+
 /**
- * Prometheus-inspired holographic Braille dot-matrix DNA double helix.
- * Uses strictly EAW='N' Unicode Braille Patterns (2x4 subpixels per cell) with
- * sinusoidal 3D depth shading and a slow monochrome luminance sweep.
+ * riff beat strip: the 4-bar mark repeated as phrases across the header in
+ * Braille dot pixels (2x4 per cell). Bars rise as a staircase and each phrase
+ * plays the shared swing beat from riff-mark.mts, delayed per phrase. A hit
+ * lifts the whole bar and brightens it; a landing drops its top dot. The brass
+ * fourth bar carries the accent. Static mode rests frozen.
  */
-export function buildDnaHelixBanner(cols: number, rowCount: 1 | 2, tick: number, animate: boolean): string[] {
+export function buildRiffBeatBanner(cols: number, rowCount: 1 | 2, tick: number, animate: boolean): string[] {
   const safeCols = Math.max(8, cols)
   const hDots = rowCount * 4
   const wDots = safeCols * 2
-  const bits = Array.from({ length: rowCount }, () => new Uint8Array(safeCols))
-  const maxZ = Array.from({ length: rowCount }, () => new Float32Array(safeCols).fill(-2))
-  const hasStrand = Array.from({ length: rowCount }, () => new Uint8Array(safeCols))
+  const owner = Array.from({ length: hDots }, () => new Int8Array(wDots).fill(-1))
+  const hit = Array.from({ length: hDots }, () => new Uint8Array(wDots))
+  const baseHeight = rowCount === 2 ? 3 : 1
 
-  const freq = rowCount === 2 ? 0.135 : 0.11
-  const phaseShift = animate ? tick * 0.12 : 0
-  const center = (hDots - 1) / 2
-  const amp = Math.max(0.8, center - 0.12)
-
-  for (let px = 0; px < wDots; px++) {
-    const col = px >> 1
-    const colBits = (px & 1) === 0 ? BRAILLE_L_BITS : BRAILLE_R_BITS
-    const ph = px * freq - phaseShift
-
-    const s1 = Math.sin(ph)
-    const s2 = -s1
-    const y1 = Math.round(center + amp * s1)
-    const y2 = Math.round(center + amp * s2)
-    const z1 = Math.cos(ph)
-    const z2 = -z1
-
-    if (y1 >= 0 && y1 < hDots) {
-      const r = y1 >> 2
-      bits[r][col] |= colBits[y1 & 3]
-      hasStrand[r][col] = 1
-      if (z1 > maxZ[r][col]) maxZ[r][col] = z1
-    }
-    if (y2 >= 0 && y2 < hDots) {
-      const r = y2 >> 2
-      bits[r][col] |= colBits[y2 & 3]
-      hasStrand[r][col] = 1
-      if (z2 > maxZ[r][col]) maxZ[r][col] = z2
-    }
-
-    // Periodic base-pair rungs linking the intertwined helices
-    const rungSlot = ph / (Math.PI / 3)
-    if (Math.abs(rungSlot - Math.round(rungSlot)) < 0.085) {
-      const lo = Math.min(y1, y2)
-      const hi = Math.max(y1, y2)
-      for (let y = lo + 1; y < hi; y++) {
-        if ((y + px) % 2 === 0 && y >= 0 && y < hDots) {
-          const r = y >> 2
-          bits[r][col] |= colBits[y & 3]
-          if (maxZ[r][col] < -1.5) maxZ[r][col] = 0
+  for (let p = 0, start = 2; start + 14 <= wDots; p++, start += RIFF_PHRASE_DOTS) {
+    const step = tick - p * RIFF_PHRASE_DELAY
+    for (let b = 0; b < RIFF_BARS.length; b++) {
+      const x0 = start + b * 4
+      const height = baseHeight + b
+      const top = hDots - height
+      const lift = animate ? riffLift(b, step) : 0
+      const up = Math.min(Math.max(0, lift), top)
+      const squash = lift < 0 && height > 1 ? 1 : 0
+      for (let r = squash; r < height; r++) {
+        const y = top + r - up
+        for (let x = x0; x < x0 + 2 && x < wDots; x++) {
+          owner[y][x] = b
+          hit[y][x] = lift > 0 ? 1 : 0
         }
       }
     }
   }
 
-  // Slow traveling specular pulse across the matrix when animated
-  const sweepCycle = Math.max(1, safeCols * 2)
-  const sweepRaw = animate ? (tick * 2) % sweepCycle : -100
-  const sweepCol = animate ? (sweepRaw < safeCols ? sweepRaw : sweepCycle - 1 - sweepRaw) : -100
-
   const lines: string[] = []
   for (let r = 0; r < rowCount; r++) {
     let rowOut = ''
     for (let c = 0; c < safeCols; c++) {
-      const mask = bits[r][c]
+      let mask = 0
+      let bar = -1
+      let lit = false
+      for (let dy = 0; dy < 4; dy++) {
+        const y = r * 4 + dy
+        for (let dx = 0; dx < 2; dx++) {
+          const x = c * 2 + dx
+          if (owner[y][x] < 0) continue
+          mask |= (dx === 0 ? BRAILLE_L_BITS : BRAILLE_R_BITS)[dy]
+          bar = owner[y][x]
+          lit = lit || hit[y][x] === 1
+        }
+      }
       if (mask === 0) {
         rowOut += ' '
         continue
       }
-      const ch = String.fromCodePoint(0x2800 | mask)
-      const z = maxZ[r][c]
-      const strand = hasStrand[r][c] === 1
-      let lum: number
-      if (!strand) {
-        lum = 114
-      } else if (z > 0.35) {
-        lum = Math.round(212 + ((z - 0.35) / 0.65) * 34)
-      } else if (z < -0.35) {
-        lum = Math.round(78 + ((z + 1) / 0.65) * 26)
-      } else {
-        lum = Math.round(148 + (z + 0.35) * 36)
-      }
-
-      if (animate) {
-        const dist = Math.abs(c - sweepCol)
-        if (dist <= 6) {
-          lum = Math.min(252, lum + Math.round(((7 - dist) / 7) * 24))
-        }
-      }
-      const rgb: RgbTuple = [lum, lum, Math.min(255, lum + 3)]
-      rowOut += paint(ch, rgbFg(rgb), strand && z > 0.72)
+      const accent = RIFF_BARS[bar]?.accent === true
+      const rgb = accent ? (lit ? RIFF_BRASS_HIT : RIFF_BRASS_REST) : lit ? RIFF_IVORY_HIT : RIFF_IVORY_REST
+      rowOut += paint(String.fromCodePoint(0x2800 | mask), rgbFg(rgb), lit)
     }
     lines.push(rowOut)
   }
@@ -705,7 +680,7 @@ function buildHeader(
   }))
 
   const headerSpans: Span[] = [
-    { text: ' RSI', fg: C.pure, bold: true },
+    { text: ' riff', fg: C.pure, bold: true },
     { text: '  Health ', fg: C.muted },
     { text: `● ${score}`, fg: scoreFg, bold: true },
     { text: '  ' },
@@ -744,8 +719,8 @@ function buildHeader(
           cols,
         )
 
-  const helixRows: 1 | 2 = rows >= 28 ? 2 : 1
-  const helixLines = buildDnaHelixBanner(cols, helixRows, opts.animTick, opts.animate)
+  const riffRows: 1 | 2 = rows >= 28 ? 2 : 1
+  const riffLines = buildRiffBeatBanner(cols, riffRows, opts.animTick, opts.animate)
 
   const phaseSpans: Span[] = [{ text: '  ' }]
   const list = PHASE_LABELS[lang]
@@ -805,7 +780,7 @@ function buildHeader(
     cols,
   )
 
-  return [titleLine, bannerLine, ...helixLines, phaseRow, runLine]
+  return [titleLine, bannerLine, ...riffLines, phaseRow, runLine]
 }
 
 function buildAuditorColumn(

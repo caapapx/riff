@@ -146,13 +146,19 @@ html, body {
   flex: 0 1 210px;
 }
 
-.brand-helix {
+.brand-mark {
   width: 28px;
   height: 28px;
   flex-shrink: 0;
   display: block;
+  cursor: pointer;
   image-rendering: pixelated;
-  filter: drop-shadow(0 0 8px rgba(255, 244, 224, 0.36));
+  filter: drop-shadow(0 0 8px rgba(229, 169, 60, 0.28));
+  transition: filter 160ms ease;
+}
+
+.brand-mark:hover {
+  filter: drop-shadow(0 0 10px rgba(229, 169, 60, 0.5));
 }
 
 .brand-title {
