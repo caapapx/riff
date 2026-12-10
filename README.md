@@ -5,7 +5,10 @@
 <h1 align="center">riff</h1>
 
 <p align="center">
-  <em>A local ratchet for coding agents.</em><br/>
+  <em>In jazz, a riff is a short phrase that returns, mutates, and grows with every bar.<br/>Drop in a single idea, let the code improvise in rhythm, and keep the take that swings.</em>
+</p>
+
+<p align="center">
   English · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
