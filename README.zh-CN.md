@@ -19,11 +19,13 @@
 
 ## 快速开始
 
-先预览将写入目标仓库的受管文件与内置技能（`rsi*`、`damn`、`eval-ultra`、`agentic-ui`），再应用安装（全新项目可加 `--init-rules` 自动初始化 `AGENTS.md` 与 `PROJECT.md`，不会覆盖已有文件）：
+先预览将写入目标仓库的受管文件与内置技能（`rsi*`、`damn`、`eval-ultra`、`agentic-ui`、`grilling`），再应用安装（全新项目可加 `--init-rules` 初始化 `AGENTS.md`、`PROJECT.md` 与 `docs/experience/`，不会覆盖已有文件）：
 
 ```bash
 ./rsi install --target /path/to/project
 ./rsi install --target /path/to/project --apply --init-rules
+./rsi setup                                       # 预览可选外部工具状态（rg、zg、codegraph、speckit）
+./rsi setup --only rg,codegraph,speckit --apply   # 仅初始化安装缺失工具的最新稳定版（运行期不自动更新）
 ```
 
 把一句话编译成待办，调好控制旋钮，启动外环：
@@ -51,7 +53,7 @@
 2. **模型观测，代码判决。** 构建、单测、held-out 与 diff 干净度等硬指标，配合结构化观测分，由确定性规则表与一票否决项做最终裁决。
 3. **把品味留给人来拍板。** 把 `branching_k` 调到 `2` 以上时，系统会在多个 worktree 并行生成差异化方案；通过硬检查的候选会做成并排对比卡片送进 `inbox`，你的选择会自动沉淀为项目品味记忆。
 4. **旁路观测，零上下文税。** `./rsi watch` 从外部读取宿主日志、`.git` 与 SQLite，缺失证据的门禁保持 `unverifiable`，绝不伪造绿灯。
-5. **宿主中立、开箱完整。** 内置 15 个 Agent Skill（12 个 `rsi*` 工作流 + `damn` 深度调研 + `eval-ultra` 门禁验收 + `agentic-ui` UI 品味规范）存放在 [`.agents/skills/`](.agents/skills/)，可投影至 Claude Code、Codex 与 Kimi Code；`damn` 的外网检索按需读取用户自身环境变量（`EXA_API_KEY`、`TAVILY_API_KEY`、`BRAVE_API_KEY`、`FIRECRAWL_API_KEY`）。
+5. **宿主中立、开箱完整。** 内置 16 个 Agent Skill（12 个 `rsi*` + `damn` 深度调研 + `eval-ultra` 门禁验收 + `agentic-ui` UI 品味 + `grilling` 方案拷问）存放在 [`.agents/skills/`](.agents/skills/)，可投影至 Claude Code、Codex 与 Kimi Code；`damn` 的外网检索按需读取用户环境变量（`EXA_API_KEY`、`TAVILY_API_KEY`、`BRAVE_API_KEY`、`FIRECRAWL_API_KEY`），外部代码检索与 `spec-kit` 可通过 `./rsi setup` 按需拉取最新稳定版，未安装时自动优雅降级。
 
 <details>
 <summary><strong>全部命令</strong></summary>
@@ -59,7 +61,7 @@
 
 | 命令 | 说明 |
 | --- | --- |
-| `install` / `package` / `lock` | 内容寻址项目安装、宿主插件打包与 SHA-256 锁定清单 |
+| `install` / `package` / `lock` / `setup` | 内容寻址项目安装、宿主插件打包、SHA-256 锁定清单与可选外部工具初始化 |
 | `intake` | 将一句话、规格、草图或对标仓库编译为 `.rsi/intent.json` 与 `.rsi/backlog.json` |
 | `dials` | 读写 `.rsi/dials.json`（`autonomy`、`exploration`、`branching_k`、`rigor`、`taste_anchor`、`budget`） |
 | `autopilot` | 单轮执行（`once`）、有界连续推进守护进程（`daemon`）与 Best-of-K 探索 |

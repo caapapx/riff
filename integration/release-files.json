@@ -152,5 +152,10 @@
   ".agents/skills/agentic-ui/references/philosophy.md",
   ".agents/skills/agentic-ui/references/platform-web.md",
   ".agents/skills/agentic-ui/references/style.md",
-  ".agents/skills/agentic-ui/references/taxonomy.md"
+  ".agents/skills/agentic-ui/references/taxonomy.md",
+  "scripts/RSI/rsi_setup.py",
+  "templates/HANDOFF.md",
+  "templates/experience-INDEX.md",
+  ".agents/skills/grilling/SKILL.md",
+  ".claude/commands/grill-me.md"
 ]

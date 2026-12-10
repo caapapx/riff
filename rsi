@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / 'scripts/RSI'))
 from rsi_bundle import LOCK, install, lock, package, project_root
 from rsi_legacy import preview
 from rsi_session import cli, run_session
+from rsi_setup import setup_tools
 
 
 def run(args):
@@ -20,6 +21,8 @@ def run(args):
         return lock()
     if args.command == 'install':
         return install(args.target, args.apply, args.migrate_legacy, host=args.host, init_rules=args.init_rules)
+    if args.command == 'setup':
+        return setup_tools(only=args.only, apply=args.apply, upgrade=args.upgrade)
     if args.command == 'package':
         return package(args.host, args.output)
     if args.command == 'review-metrics':
@@ -76,7 +79,11 @@ def main():
     installer.add_argument('--apply', action='store_true')
     installer.add_argument('--migrate-legacy', action='store_true', help='archive known legacy entry points')
     installer.add_argument('--host', choices=('neutral', 'antigravity', 'claude', 'codex', 'kimi'), default='neutral', help='project host-adapted reviewer definition')
-    installer.add_argument('--init-rules', action='store_true', help='initialize AGENTS.md and PROJECT.md if absent in target repo')
+    installer.add_argument('--init-rules', action='store_true', help='initialize AGENTS.md, PROJECT.md, and docs/experience templates if absent in target repo')
+    setup_cmd = sub.add_parser('setup', help='check or install latest stable optional external tools (rg, zg, codegraph, speckit)')
+    setup_cmd.add_argument('--only', action='append', help='comma-separated subset: rg,zg,codegraph,speckit')
+    setup_cmd.add_argument('--apply', action='store_true', help='install missing tools at latest stable release (skips already installed)')
+    setup_cmd.add_argument('--upgrade', action='store_true', help='also upgrade already-installed tools when combined with --apply')
     artifact = sub.add_parser('package', help='build a local harness plugin directory')
     artifact.add_argument('--host', choices=('claude', 'codex'), required=True)
     artifact.add_argument('--output', required=True)

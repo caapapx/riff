@@ -9,15 +9,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SKILLS = ('rsi', 'rsi-assess', 'rsi-dispatch', 'rsi-eval', 'rsi-handover', 'rsi-merge-int',
           'rsi-next', 'rsi-retro', 'rsi-review', 'rsi-review-sha', 'rsi-tick', 'rsi-weigh',
-          'damn', 'eval-ultra', 'agentic-ui')
-COMPANION_SKILLS = ('damn', 'eval-ultra', 'agentic-ui')
+          'damn', 'eval-ultra', 'agentic-ui', 'grilling')
+COMPANION_SKILLS = ('damn', 'eval-ultra', 'agentic-ui', 'grilling')
+CLAUDE_COMMAND_NAMES = {
+    'grilling': 'grill-me',
+}
 FILES = tuple(json.loads((ROOT / 'integration/release-files.json').read_text(encoding='utf-8')))
 PROJECTION = (
     *(f'.agents/skills/{name}/SKILL.md' for name in SKILLS if name not in COMPANION_SKILLS),
     '.agents/skills/rsi/references/policy.md',
     '.agents/skills/rsi-review/references/reviewer.md',
     *(path for path in FILES if any(path.startswith(f'.agents/skills/{name}/') for name in COMPANION_SKILLS)),
-    *(f'.claude/commands/{name}.md' for name in SKILLS),
+    *(f'.claude/commands/{CLAUDE_COMMAND_NAMES.get(name, name)}.md' for name in SKILLS),
     '.agents/agents/rsi-reviewer.md',
     '.claude/agents/rsi-reviewer.md',
     '.codex/agents/rsi-reviewer.toml',
@@ -155,11 +158,18 @@ def install(target, apply=False, migrate_legacy=False, host='neutral', init_rule
         lock_path.write_text(json.dumps(pin, indent=2, sort_keys=True) + '\n')
     initialized_rules = []
     if init_rules:
-        for dest_name, src_name in (('AGENTS.md', 'AGENTS.md'), ('PROJECT.md', 'templates/PROJECT.md')):
+        rule_templates = (
+            ('AGENTS.md', 'AGENTS.md'),
+            ('PROJECT.md', 'templates/PROJECT.md'),
+            ('docs/experience/HANDOFF.md', 'templates/HANDOFF.md'),
+            ('docs/experience/INDEX.md', 'templates/experience-INDEX.md'),
+        )
+        for dest_name, src_name in rule_templates:
             dest_path = destination(target, dest_name)
             if not dest_path.exists():
                 initialized_rules.append(dest_name)
                 if apply:
+                    dest_path.parent.mkdir(parents=True, exist_ok=True)
                     dest_path.write_bytes((ROOT / src_name).read_bytes())
     return {'applied': apply, 'bundle_sha256': pin['bundle_sha256'], 'files': [*plan, LOCK],
             'retired_entries': [row[0] for row in retire], 'replaced_legacy_entries': replacements,

@@ -19,11 +19,13 @@ No cloud service. Zero runtime npm dependencies. Just Node.js 24+, Python 3.10+,
 
 ## Quick Start
 
-Install the locked entry points and bundled skills (`rsi*`, `damn`, `eval-ultra`, `agentic-ui`) into a target repository (add `--init-rules` for new repos to scaffold `AGENTS.md` and `PROJECT.md` without overwriting existing ones):
+Install the locked entry points and bundled skills (`rsi*`, `damn`, `eval-ultra`, `agentic-ui`, `grilling`) into a target repository (add `--init-rules` for new repos to scaffold `AGENTS.md`, `PROJECT.md`, and `docs/experience/` without overwriting existing files):
 
 ```bash
 ./rsi install --target /path/to/project
 ./rsi install --target /path/to/project --apply --init-rules
+./rsi setup                                       # preview optional local tools (rg, zg, codegraph, speckit)
+./rsi setup --only rg,codegraph,speckit --apply   # install missing tools at latest stable (no auto-updates during runs)
 ```
 
 Turn a raw idea into a backlog, set your control dials, and start the loop:
@@ -51,7 +53,7 @@ Watch the run from outside the agent's context window:
 2. **Code makes the verdict.** Hard metrics (build, tests, held-out gates, clean diff scope) combine with structured observations under deterministic veto rules. Models observe; code decides.
 3. **Human taste where it counts.** Set `branching_k > 1` to explore multiple worktree variations in parallel. Survivors land in `inbox` as side-by-side picks, and your choice feeds back into project taste memory.
 4. **Zero context tax.** `./rsi watch` tails host transcripts, `.git`, and SQLite out-of-band. Unknown gates stay `unverifiable`.
-5. **Host-neutral.** Fifteen bundled Agent Skills (`12 rsi*` workflow skills, `damn` research, `eval-ultra` gates, and `agentic-ui` visual taste) live in [`.agents/skills/`](.agents/skills/) and project onto Claude Code, Codex, and Kimi Code. External research adapters in `damn` read optional keys from your shell environment (`EXA_API_KEY`, `TAVILY_API_KEY`, `BRAVE_API_KEY`, `FIRECRAWL_API_KEY`).
+5. **Host-neutral.** Sixteen bundled Agent Skills (`12 rsi*`, `damn`, `eval-ultra`, `agentic-ui`, and `grilling`) live in [`.agents/skills/`](.agents/skills/) and project onto Claude Code, Codex, and Kimi Code. External research adapters in `damn` read optional keys from your shell environment (`EXA_API_KEY`, `TAVILY_API_KEY`, `BRAVE_API_KEY`, `FIRECRAWL_API_KEY`); optional local tools (`rg`, `zg`, `codegraph`, `spec-kit`) install on demand via `./rsi setup` and degrade gracefully when absent.
 
 <details>
 <summary><strong>All commands</strong></summary>
@@ -59,7 +61,7 @@ Watch the run from outside the agent's context window:
 
 | Command | Purpose |
 | --- | --- |
-| `install` / `package` / `lock` | Content-addressed project install, host plugin packaging, SHA-256 manifest |
+| `install` / `package` / `lock` / `setup` | Content-addressed project install, host plugin packaging, SHA-256 manifest, and on-demand tool bootstrap |
 | `intake` | Compile prompts, specs, sketches, or reference repos into `.rsi/intent.json` and `.rsi/backlog.json` |
 | `dials` | Read or tune `.rsi/dials.json` (`autonomy`, `exploration`, `branching_k`, `rigor`, `taste_anchor`, `budget`) |
 | `autopilot` | Single cycles (`once`), bounded auto-advance daemon (`daemon`), and Best-of-K exploration |
