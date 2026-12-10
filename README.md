@@ -23,7 +23,7 @@ flowchart TB
 
   subgraph Lock["Portable Boundary (Target Repo)"]
     LJ[".rsi/lock.json<br/>bundle_sha256 + file digests"]
-    LP["scripts/RSI/RSI.py<br/>34-line SHA-256 verified launcher"]
+    LP["scripts/RSI/RSI.py<br/>CLI entry; integration/launch.py (34 lines) verifies SHA-256 first"]
     PJ[".rsi/project.json & .rsi/eval.json<br/>project-owned contracts & grants"]
   end
 
@@ -81,7 +81,7 @@ flowchart TB
 
 Why this shape?
 
-1. **Content-addressed installs (`bundle_sha256`).** Target repos don't vendor 30k lines of harness code. They take a `.rsi/lock.json` and a 34-line launcher (`scripts/RSI/RSI.py`) that hashes every file before `execv`. Drift fails loud.
+1. **Content-addressed installs (`bundle_sha256`).** Target repos don't vendor 30k lines of harness code. They take a `.rsi/lock.json` and a 34-line launcher (`integration/launch.py`) that hashes every file before `execv`, then hands off to the CLI (`scripts/RSI/RSI.py`). Drift fails loud.
 2. **Out-of-band watching (`./rsi watch`).** The moment you ask a coding agent to narrate its own progress inside the same prompt, you pay context tax and get theater. `watch` reads host session logs, `.git`, and SQLite from the outside. Unknown gates stay `unverifiable`—never fake green.
 3. **Host-neutral by construction.** Claude Code, Codex, Kimi Code, Antigravity—models and IDEs are commodities. The 12 Skills, the reviewer compiler, and the CLI stay identical; only the thin host projection changes.
 4. **Tamper-resistant outer loop.** `driver.mts` runs candidates in fresh git worktrees under macOS `sandbox-exec` Seatbelt with `ImmutableLockGuard` rollback. If an agent tries to weaken its own tests or edit the lock to get a green check, it gets rolled back.
@@ -198,6 +198,43 @@ python3 -B -m unittest discover -s scripts/RSI -p 'test_rsi_typescript.py' -v
 # Distribution & contract tests
 python3 -B -m unittest discover -s scripts/RSI -p 'test_rsi*.py' -v
 ```
+
+* * *
+
+## References
+
+### Specifications & standards
+
+- [AGENTS.md](https://agents.md/) — `install` writes a managed block into the target repo's `AGENTS.md` and points `CLAUDE.md` at it; skills read project rules from there first.
+- [Agent Skills specification](https://agentskills.io/specification) — every one of the 12 skills is a `SKILL.md` with `name` / `description` frontmatter, no host-specific tool list in the neutral form.
+- [Agent plugin manifest schema](https://agent-plugins.org/schemas/1.0.0/plugin.schema.json) — packaged host plugins declare this `$schema`; Claude uses its own manifest shape instead.
+- [Model Context Protocol](https://modelcontextprotocol.io/) — rsi implements none of it. The Claude adapter passes `--strict-mcp-config`, so a candidate run only sees MCP servers passed explicitly, never the project's own config.
+- [git worktree](https://git-scm.com/docs/git-worktree) — each candidate runs in a disposable worktree; `ImmutableLockGuard` snapshots the lock and rolls back on drift.
+- [SQLite FTS5](https://sqlite.org/fts5.html) and [WAL mode](https://www.sqlite.org/wal.html) — lesson recall uses FTS5 `bm25()` when available, a pure-JS BM25 fallback when not; WAL is on for memory, blackboard and inbox.
+- [macOS `sandbox-exec` Seatbelt](https://www.manpagez.com/man/1/sandbox-exec/) — the worktree profile is a Scheme policy (`(version 1)`, `(deny file-write*)`) allowing writes only inside the worktree, git admin dir and temp paths.
+- `rsi-replay/v1` — rsi's own JSON contract for session records, written and validated twice: `scripts/RSI/rsi_session.py` and the browser-safe `runtime/replay-contract.mts`.
+
+### Papers & prior art
+
+None of the Antigravity host sessions cited a paper as rsi's basis, so nothing here is claimed as implemented prior art. Earlier design-session research on multi-agent orchestration did read these; the overlap is name- and shape-level only:
+
+- [Magentic-One: A Generalist Multi-Agent System for Solving Complex Tasks](https://arxiv.org/abs/2411.04468) — task/progress ledger with stall-then-replan. rsi has the stall half (`TaskPacket`, `DispatchAuthority`, `SleepPollTracker` escalating after N polls without verifiable progress) and no re-planner.
+- [Why Do Multi-Agent LLM Systems Fail?](https://arxiv.org/abs/2503.13657) — failure taxonomy where task verification is its own failure class. Aligns with `audit.mts` and the locked verifier; rsi does not use the taxonomy.
+- [τ-bench: A Benchmark for Tool-Agent-User Interaction in Real-World Domains](https://arxiv.org/abs/2406.12045) — source of the `pass^k` reliability measure. rsi only reuses the name for its highest evidence level (L5, see `runtime/eval.mts`); no benchmark or sampling is implemented.
+
+### SDKs & runtime dependencies
+
+- npm: zero runtime dependencies. `devDependencies` are `typescript` and `@types/node` only.
+- Node.js >= 24, built-ins only: `node:sqlite` (no separate SQLite driver or `sqlite3` binary), `node:test`, `node:http`, `node:fs`, `node:child_process`. `.mts` files run directly on `node`.
+- Python >= 3.10, standard library only: `argparse`, `sqlite3`, `hashlib`, `subprocess`, `fcntl`, `tomllib`.
+- External binaries: `git`, and on macOS `/usr/bin/sandbox-exec` for the Seatbelt profile.
+- Optional: a local OpenAI-compatible gateway at `127.0.0.1:3425/v1` (any base URL via `OPENAI_BASE_URL` / `RSI_OBSERVER_API_BASE`) for `watch --live`; host CLIs (`claude`, `codex`, `kimi`, `pi`) only when you dispatch to them; an `eval-ultra` script at `.agents/skills/eval-ultra/scripts/eval-ultra` for formal evaluation gates (not vendored here).
+
+## License
+
+[PolyForm Noncommercial License 1.0.0](LICENSE) — free for noncommercial use. Commercial use requires a separate license. This is source-available, not OSI-approved open source: read it, run it, modify it and share it for noncommercial purposes; do not sell it, and do not use it to run a commercial service.
+
+Copyright (c) 2026 rsi contributors.
 
 * * *
 

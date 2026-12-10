@@ -23,7 +23,7 @@ flowchart TB
 
   subgraph Lock["可移植边界（目标仓库）"]
     LJ[".rsi/lock.json<br/>bundle_sha256 + 文件摘要"]
-    LP["scripts/RSI/RSI.py<br/>34 行 SHA-256 校验启动器"]
+    LP["scripts/RSI/RSI.py<br/>CLI 入口；integration/launch.py（34 行）先做 SHA-256 校验"]
     PJ[".rsi/project.json & .rsi/eval.json<br/>项目自有契约与授权"]
   end
 
@@ -81,7 +81,7 @@ flowchart TB
 
 为什么是这个形状？
 
-1. **内容寻址安装（`bundle_sha256`）。** 目标仓库不 vendor 三万行测试台代码，只拿一个 `.rsi/lock.json` 和一个 34 行启动器（`scripts/RSI/RSI.py`），它在 `execv` 前对每个文件做哈希。任何漂移都会显式失败。
+1. **内容寻址安装（`bundle_sha256`）。** 目标仓库不 vendor 三万行测试台代码，只拿一个 `.rsi/lock.json` 和一个 34 行启动器（`integration/launch.py`），它在 `execv` 前对每个文件做哈希，再交给 CLI（`scripts/RSI/RSI.py`）。任何漂移都会显式失败。
 2. **旁路观测（`./rsi watch`）。** 一旦你要求编码 agent 在同一条 prompt 里自述进度，你就既交了上下文税，又得到一场表演。`watch` 从外部读取宿主会话日志、`.git` 和 SQLite。未知门禁保持 `unverifiable`——绝不伪造绿灯。
 3. **构造上宿主中立。** Claude Code、Codex、Kimi Code、Antigravity——模型和 IDE 都是商品。12 个 Skill、reviewer 编译器和 CLI 保持一致，只有薄薄的宿主投影变化。
 4. **抗篡改外环。** `driver.mts` 在新的 git worktree 中、在 macOS `sandbox-exec` Seatbelt 下运行候选，并用 `ImmutableLockGuard` 回滚。如果 agent 试图削弱自己的测试或改锁文件来骗过检查，它会被回滚。
@@ -198,6 +198,43 @@ python3 -B -m unittest discover -s scripts/RSI -p 'test_rsi_typescript.py' -v
 # 分发与契约测试
 python3 -B -m unittest discover -s scripts/RSI -p 'test_rsi*.py' -v
 ```
+
+* * *
+
+## 参考资料
+
+### 规范与标准
+
+- [AGENTS.md](https://agents.md/) — `install` 会向目标仓库的 `AGENTS.md` 写入受管区块，并让 `CLAUDE.md` 指向它；skill 首先从那里读取项目规则。
+- [Agent Skills 规范](https://agentskills.io/specification) — 12 个 skill 都是带 `name` / `description` frontmatter 的 `SKILL.md`，中立形态里不含宿主专属工具清单。
+- [Agent 插件清单 schema](https://agent-plugins.org/schemas/1.0.0/plugin.schema.json) — 打包出的宿主插件声明这个 `$schema`；Claude 改用自己那套清单格式。
+- [Model Context Protocol](https://modelcontextprotocol.io/) — rsi 完全没有实现它。Claude 适配器传 `--strict-mcp-config`，候选运行只能看到显式传入的 MCP 服务器，永远看不到项目自身的配置。
+- [git worktree](https://git-scm.com/docs/git-worktree) — 每个候选都在一次性 worktree 里运行；`ImmutableLockGuard` 对锁文件做快照，发现漂移就回滚。
+- [SQLite FTS5](https://sqlite.org/fts5.html) 与 [WAL 模式](https://www.sqlite.org/wal.html) — 经验召回在可用时走 FTS5 `bm25()`，不可用时回退到纯 JS 的 BM25；memory、blackboard、inbox 均开启 WAL。
+- [macOS `sandbox-exec` Seatbelt](https://www.manpagez.com/man/1/sandbox-exec/) — worktree 配置是一段 Scheme 策略（`(version 1)`、`(deny file-write*)`），只允许写 worktree、git 管理目录和临时路径。
+- `rsi-replay/v1` — rsi 自己的会话记录 JSON 契约，在两处写入并校验：`scripts/RSI/rsi_session.py` 与可在浏览器使用的 `runtime/replay-contract.mts`。
+
+### 论文与前人工作
+
+Antigravity 宿主相关会话没有把任何论文当作 rsi 的依据，因此这里不把任何内容声称为已实现的先前工作。更早的多智能体编排设计研究确实读过下面几篇；重合只在名称和形状层面：
+
+- [Magentic-One: A Generalist Multi-Agent System for Solving Complex Tasks](https://arxiv.org/abs/2411.04468) — 任务台账/进度台账，卡住后重规划。rsi 只取了卡住那一半（`TaskPacket`、`DispatchAuthority`、`SleepPollTracker` 在 N 轮无可见进展后升级），没有重规划器。
+- [Why Do Multi-Agent LLM Systems Fail?](https://arxiv.org/abs/2503.13657) — 把任务验证单列为一类失败模式的失败分类法。与 `audit.mts` 和锁定验证器的取向一致；rsi 并未采用该分类法。
+- [τ-bench: A Benchmark for Tool-Agent-User Interaction in Real-World Domains](https://arxiv.org/abs/2406.12045) — `pass^k` 可靠性指标的出处。rsi 只是借用名称作为最高证据档（L5，见 `runtime/eval.mts`），没有实现基准或采样。
+
+### SDK 与运行时依赖
+
+- npm：运行时零依赖。`devDependencies` 只有 `typescript` 与 `@types/node`。
+- Node.js >= 24，仅用内置模块：`node:sqlite`（不额外需要 SQLite 驱动或 `sqlite3` 二进制）、`node:test`、`node:http`、`node:fs`、`node:child_process`。`.mts` 直接在 `node` 上运行。
+- Python >= 3.10，仅用标准库：`argparse`、`sqlite3`、`hashlib`、`subprocess`、`fcntl`、`tomllib`。
+- 外部二进制：`git`；macOS 上还需要 `/usr/bin/sandbox-exec` 来施加 Seatbelt 配置。
+- 可选：`watch --live` 使用本地 OpenAI 兼容网关 `127.0.0.1:3425/v1`（可用 `OPENAI_BASE_URL` / `RSI_OBSERVER_API_BASE` 换成任意地址）；只有真的要派发时才需要宿主 CLI（`claude`、`codex`、`kimi`、`pi`）；正式评测门禁需要 `.agents/skills/eval-ultra/scripts/eval-ultra` 脚本（本仓库未内置）。
+
+## 许可
+
+[PolyForm Noncommercial License 1.0.0](LICENSE)——非商业用途免费。商业使用需另行获得授权。这是「源码可见」而不是 OSI 认可的开源许可：你可以阅读、运行、修改并在非商业场景下分发；但不得售卖，也不得用它经营商业服务。
+
+Copyright (c) 2026 rsi contributors。
 
 * * *
 
