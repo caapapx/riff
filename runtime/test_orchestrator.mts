@@ -345,10 +345,10 @@ test('SharedBlackboard bounded grants enforce hard forbiddenTargets and CLI roun
       topic: 'arch-invariants',
       kind: 'invariant',
       author: 'coordinator',
-      payload: { rule: '130 outcome notice must sync to web chat + chat channel' },
+      payload: { rule: 'change-notice fanout must reach both the web console and the chat channel' },
     })
     const grant = bb.issueGrant({
-      scope: 'apps/control-plane',
+      scope: 'apps/service',
       allowedActions: ['commit', 'push', 'deploy:staging'],
       forbiddenTargets: ['deploy:prod', '.env'],
       stopConditions: ['3 consecutive test failures'],
@@ -363,8 +363,8 @@ test('SharedBlackboard bounded grants enforce hard forbiddenTargets and CLI roun
     // Allowed action inside scope succeeds
     const okDeploy = bb.checkGrant({
       action: 'deploy:staging',
-      target: 'apps/control-plane/app/notify',
-      scope: 'apps/control-plane/app',
+      target: 'apps/service/app/notify',
+      scope: 'apps/service/app',
       nowMs: now + 60_000,
     })
     assert.equal(okDeploy.authorized, true)
@@ -374,7 +374,7 @@ test('SharedBlackboard bounded grants enforce hard forbiddenTargets and CLI roun
     const denyProd = bb.checkGrant({
       action: 'deploy:staging',
       target: 'deploy:prod',
-      scope: 'apps/control-plane',
+      scope: 'apps/service',
       nowMs: now + 60_000,
     })
     assert.equal(denyProd.authorized, false)
@@ -382,8 +382,8 @@ test('SharedBlackboard bounded grants enforce hard forbiddenTargets and CLI roun
 
     const denyEnv = bb.checkGrant({
       action: 'commit',
-      target: 'apps/control-plane/.env',
-      scope: 'apps/control-plane',
+      target: 'apps/service/.env',
+      scope: 'apps/service',
       nowMs: now + 60_000,
     })
     assert.equal(denyEnv.authorized, false)
@@ -392,7 +392,7 @@ test('SharedBlackboard bounded grants enforce hard forbiddenTargets and CLI roun
     // Expired grant denied
     const expired = bb.checkGrant({
       action: 'commit',
-      scope: 'apps/control-plane',
+      scope: 'apps/service',
       nowMs: now + 61 * 60_000,
     })
     assert.equal(expired.authorized, false)
@@ -400,7 +400,7 @@ test('SharedBlackboard bounded grants enforce hard forbiddenTargets and CLI roun
     // Revoke works
     assert.equal(bb.revokeGrant(grant.id), true)
     assert.equal(
-      bb.checkGrant({ action: 'commit', scope: 'apps/control-plane', nowMs: now + 60_000 }).authorized,
+      bb.checkGrant({ action: 'commit', scope: 'apps/service', nowMs: now + 60_000 }).authorized,
       false,
     )
     bb.close()
@@ -409,7 +409,7 @@ test('SharedBlackboard bounded grants enforce hard forbiddenTargets and CLI roun
     const grantCli = JSON.parse(
       execFileSync(
         './rsi',
-        ['blackboard', '--root', dir, 'grant', '--scope', '*', '--allow', 'commit,push', '--forbid', '251,.env'],
+        ['blackboard', '--root', dir, 'grant', '--scope', '*', '--allow', 'commit,push', '--forbid', 'prod,.env'],
         { cwd: rsiRoot, encoding: 'utf8' },
       ),
     ) as { ok: boolean; grant: { id: string } }
@@ -428,12 +428,12 @@ test('SharedBlackboard bounded grants enforce hard forbiddenTargets and CLI roun
     const checkForbidden = JSON.parse(
       execFileSync(
         './rsi',
-        ['blackboard', '--root', dir, 'check-grant', '--action', 'commit', '--target', 'ssh 251'],
+        ['blackboard', '--root', dir, 'check-grant', '--action', 'commit', '--target', 'ssh prod'],
         { cwd: rsiRoot, encoding: 'utf8' },
       ),
     ) as { ok: boolean; authorized: boolean; reason: string }
     assert.equal(checkForbidden.authorized, false)
-    assert.match(checkForbidden.reason, /forbidden_target:251/)
+    assert.match(checkForbidden.reason, /forbidden_target:prod/)
 
     const revokeCli = JSON.parse(
       execFileSync('./rsi', ['blackboard', '--root', dir, 'revoke-grant', '--id', grantCli.grant.id], {
@@ -509,7 +509,7 @@ test('extractModelFamily and validateVerifierVerdict enforce cross-family, L4 su
       coderModelFamily: 'gemini-4-hydrogen-high',
       verifierModelFamily: 'claude-opus-5-5-high',
       touchesUserSurface: true,
-      l4SurfaceEvidence: ['browser:239 screenshot final_step_10.png'],
+      l4SurfaceEvidence: ['browser:staging screenshot final_step_10.png'],
       requiredInvariants: ['web-bidirectional-sync', 'attachments-included'],
       contractInvariantsChecked: ['web-bidirectional-sync', 'attachments-included'],
       commandEvidence: [{ command: 'pytest -q', exitCode: 0, outputTail: '100 passed' }],
@@ -552,7 +552,7 @@ test('isBenignRestartProbe and SleepPollTracker ignore short SSH restart probes 
   assert.equal(esc.state.escalated, true)
 })
 
-test('auditRepository reports 0 false-positive findings (score 100) on private/rsi itself', () => {
+test('auditRepository reports 0 false-positive findings (score 100) on the rsi repo itself', () => {
   const rsiRoot = join(import.meta.dirname, '..')
   const report = auditRepository({ root: rsiRoot, mode: 'all', blackboardDb: join(tmpdir(), 'rsi-nonexistent-bb.sqlite3') })
   assert.equal(report.findings.length, 0, `Unexpected findings: ${JSON.stringify(report.findings)}`)

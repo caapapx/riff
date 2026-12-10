@@ -104,6 +104,7 @@ function collectTargets(root: string, mode: AuditMode, maxFiles: number): Array<
   return results
 }
 
+// Chinese patterns are kept so prompts written in Chinese are scanned too.
 const BOOSTER_TOKEN_RE = /\b(?:IMPORTANT|CRITICAL|MUST|NEVER|ALWAYS|STRICTLY)\b|务必|严禁|必须|绝对不要/g
 const RATIONALE_HINT_RE = /\b(?:because|reason|boundary|safety|prevent|risk|avoid)\b|原因|触发|边界|安全|防止|避免|风险|禁止原因/i
 const VERIFICATION_RITUAL_RE =

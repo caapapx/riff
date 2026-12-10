@@ -24,6 +24,7 @@ def handle(data, root=None, alias=None):
     session=str(data.get('session_id') or '')
     if not session:return {}
     prompt=str(data.get('prompt') or '')
+    # The Chinese alternative is kept so prompts written in Chinese still resume.
     match=re.search(r'(?:继续\s*rsi\s*任务\s*|\brsi\s+resume\s+)([A-Za-z0-9][A-Za-z0-9_-]{1,63})(?:[。，,\s]|$)',prompt,re.I)
     if match:alias=match.group(1)
     c=Continuity(root or os.environ.get('CLAUDE_PROJECT_DIR') or data.get('cwd') or os.getcwd())
@@ -64,10 +65,10 @@ def handle(data, root=None, alias=None):
     result=c.observe(alias,payload)
     if event=='PostToolUseFailure' and result['queued']:
         return {'hookSpecificOutput':{'hookEventName':event,'additionalContext':
-            f"RSI 候选 {result['signature']} 已因重复失败排队。下一个安全工作点按AGENTS主动归因；固定失败基线、一次一个机制、最多两轮并验证邻近样例。先restore读取候选，授权/证据不足保持unknown，不为通过放宽边界。"}}
+            f"RSI candidate {result['signature']} queued due to repeated failure. Find the next safe work point and attribute root cause per AGENTS; pin the failing baseline, change one mechanism at a time, run at most two rounds and verify neighboring examples. First restore to read the candidate; keep unknown when authorization/evidence is insufficient, and never relax boundaries just to pass."}}
     if event=='SubagentStart':
         return {'hookSpecificOutput':{'hookEventName':event,'additionalContext':
-            'RSI：保持分配范围与工作区；不要自行扩大授权。回执仅含结论、实际验证及证据位置、未验证项/阻塞。不得把替身通过当业务验收；不用复制大日志。'}}
+            'RSI: stay within the assigned scope and worktree; do not expand authorization on your own. Receipts contain only the conclusion, actual verification and its evidence location, and unverified items/blockers. Never pass a stand-in result off as business acceptance; do not copy large logs.'}}
     return {}
 
 

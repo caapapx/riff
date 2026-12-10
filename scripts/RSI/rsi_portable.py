@@ -61,10 +61,10 @@ TOOLKIT = (
 AGENTS_BEGIN = "<!-- superagent:begin -->"
 AGENTS_END = "<!-- superagent:end -->"
 AGENTS_BLOCK = """{begin}
-## RSI 接入指针
+## RSI entry points
 
-接管或跨宿主续接用 `.agents/skills/rsi/SKILL.md`；显式审查与须独审的提交候选自动读 `.agents/skills/rsi-review/SKILL.md`；事故或 reviewer 变更读 `.agents/skills/rsi-retro/SKILL.md`。宿主不支持技能时直接读取文件。
-遇到旧技能、`/bot:*` 或 `/subtask` 的显式调用时，只提示对应 RSI 入口；原调用到此结束。验证、审查、授权、提交与改进遵守本项目 AGENTS 和契约，不因安装工具而另建一套政策。空账本不代表历史任务完成，安装模板不代表配置和验收已完成。
+Use `.agents/skills/rsi/SKILL.md` to take over or resume work across hosts; explicit review requests and candidate submissions that must be independently reviewed auto-read `.agents/skills/rsi-review/SKILL.md`; for incidents or reviewer changes read `.agents/skills/rsi-retro/SKILL.md`. Read the file directly when the host does not support skills.
+When an old skill, `/bot:*`, or `/subtask` is invoked explicitly, only point to the corresponding RSI entry; the original call ends there. Verification, review, authorization, commit, and improvement follow this project's AGENTS and contract; do not build a second policy just because the tooling was installed. An empty ledger does not mean past tasks finished, and an installed template does not mean configuration and acceptance are complete.
 {end}"""
 
 PROJECT_TEMPLATE = {

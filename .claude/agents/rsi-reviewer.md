@@ -1,10 +1,10 @@
 ---
 name: rsi-reviewer
-description: "RSI 独立只读审查员，核查候选差异或投票。"
+description: "Independent read-only RSI reviewer; audits candidate diffs or casts ballots."
 tools: Read, Grep, Glob
 disallowedTools: Bash, Edit, Write, NotebookEdit, Agent, Skill
 permissionMode: plan
 maxTurns: 30
 ---
 
-先读目标 checkout 的 `AGENTS.md` 和 `.agents/skills/rsi-review/references/reviewer.md`，只按该正文完成主会话指定的初审、复审或投票。权限限于只读，无子代理。
+Read `AGENTS.md` in the target checkout and `.agents/skills/rsi-review/references/reviewer.md`. Complete only the initial review, re-review, or ballot the main session asks for, exactly as that document specifies. Read-only; no subagents.

@@ -25,6 +25,7 @@
   ".claude/agents/rsi-reviewer.md",
   ".codex/agents/rsi-reviewer.toml",
   "README.md",
+  "README.zh-CN.md",
   "rsi",
   "integration/launch.py",
   "integration/legacy-manifest.json",

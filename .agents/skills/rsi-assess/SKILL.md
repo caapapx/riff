@@ -1,6 +1,6 @@
 ---
 name: rsi-assess
-description: 仅兼容用户显式调用的旧 RSI 入口。明确的方案取舍使用 rsi-weigh，固定候选实测使用 rsi-eval。
+description: Legacy RSI entry, kept only for explicit user invocation. Use rsi-weigh for concrete option tradeoffs and rsi-eval for measured tests of fixed candidates.
 ---
 
-旧名称转到 `rsi-weigh`。如果请求是独立外部事实查询或完整调研，使用项目已安装的 DAMN。需要执行测试、对照或验收时使用 `rsi-eval`。
+Forward the old name to `rsi-weigh`. If the request is an independent external-facts lookup or full research, use the project's installed DAMN. Use `rsi-eval` when you need to run tests, comparisons, or acceptance.

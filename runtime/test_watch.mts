@@ -471,7 +471,7 @@ test('watch-brands resolves Magpie harness/model icons and watch-tui renders spi
       phaseFadeTicks: { weigh: 6 },
     })
     assert.ok(out.frame.includes('\x1b[48;2;46;62;92m'), 'initial active pill / tab slate-blue bg missing')
-    assert.ok(stripAnsi(out.frame).includes(` ${expectedSpinners[tick]} 编码 `), `missing spinner ${expectedSpinners[tick]}`)
+    assert.ok(stripAnsi(out.frame).includes(` ${expectedSpinners[tick]} Code `), `missing spinner ${expectedSpinners[tick]}`)
     assert.ok(/[\u2801-\u28ff]{10,}/.test(stripAnsi(out.frame)), 'missing Braille DNA double-helix matrix banner')
     assert.ok(stripAnsi(out.frame).includes('Google ^ AGY'))
     assert.ok(stripAnsi(out.frame).includes('Health ●'))

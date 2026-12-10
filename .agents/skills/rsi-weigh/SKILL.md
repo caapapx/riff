@@ -1,10 +1,10 @@
 ---
 name: rsi-weigh
-description: 对 RSI 中一个具体待决取舍，梳理可行方案、证据缺口、推荐与改判条件。完整调研使用 DAMN。
+description: For a specific open tradeoff in RSI, lay out viable options, evidence gaps, a recommendation, and the conditions that would change it. Use DAMN for full research.
 ---
 
-绑定具体问题、候选、项目契约、权重、硬约束、已有证据和预算。只借用已安装 DAMN 的来源规划、外部原文核查和反例检验。外部事实只有会改变这个选择时才值得追查。
+Bind the specific question, candidates, project contract, weights, hard constraints, existing evidence, and budget. Borrow only the installed DAMN's source planning, primary-source verification, and counterexample checks. External facts are worth chasing only when they would change this choice.
 
-先复用有效证据。权重变化只更新排序，原有缺口仍由原席位跟进。新启用或升为硬约束且缺证据的判据，交给 `rsi session weigh --input <JSON>` 计算增席建议。输入含 `request` 和 `criteria`，每项含 `id`、`weight`、`evidence`，可附 `previous_weight`、`required`、`previous_required`，顶层 `conflict` 表示有实质分歧。单一新缺口优先核验，实质分歧按分析、反证、核验分工。主会话按宿主能力和项目授权核验新增席位，保留已有效或在途的证据任务。
+Reuse valid evidence first. Weight changes only update the ranking; existing gaps stay with their original seats. For criteria newly enabled or promoted to hard constraints that lack evidence, hand them to `rsi session weigh --input <JSON>` to compute additional-seat recommendations. The input has `request` and `criteria`; each criterion has `id`, `weight`, `evidence`, and may carry `previous_weight`, `required`, `previous_required`; a top-level `conflict` indicates a substantive disagreement. Verify a single new gap first; split substantive disagreements into analysis, disproof, and verification. The main session verifies new seats per host capability and project authorization, and keeps already-valid or in-flight evidence tasks.
 
-需要实跑时交给 `rsi-eval`，引用同一份回执。交付方案、关键取舍、推荐和改判条件。对价值、影响面和权限的取舍交给负责人。正式审查走 `rsi-review`。
+When a real run is needed, hand it to `rsi-eval` and cite the same receipt. Deliver the options, key tradeoffs, recommendation, and conditions that would change the call. Leave tradeoffs about value, impact surface, and permission to the owner. Formal review goes through `rsi-review`.

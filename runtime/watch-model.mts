@@ -373,6 +373,7 @@ type SubagentState = {
 }
 
 const PHASE_ORDER: readonly PhaseId[] = ['plan', 'weigh', 'code', 'test', 'verify_l4', 'review', 'deliver']
+// Chinese triggers stay so that human rescue prompts written in Chinese still count.
 const RESCUE_RE = /(继续|不要停|别停|为什么又停|停滞|豁免|授权|反思|重新|重来|开改|开整|推进|卡住)/
 const TEST_FAIL_RE = /(?:\b\d+\s+failed\b|\bFAILED\b|AssertionError|\bFAIL\s+\S|exited with code [1-9])/i
 const TIMELINE_BUCKETS = 48

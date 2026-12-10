@@ -7,7 +7,10 @@ from pathlib import Path
 from statistics import median
 
 
-FEEDBACK = ("修复", "驳回", "有意为之", "无关紧要", "待裁定")
+FEEDBACK = ("fixed", "rejected", "intentional", "immaterial", "pending")
+# Legacy Chinese dispositions are still accepted and normalized to the English keys.
+LEGACY_FEEDBACK = {"修复": "fixed", "驳回": "rejected", "有意为之": "intentional",
+                   "无关紧要": "immaterial", "待裁定": "pending"}
 
 
 def ratio(count, total):
@@ -43,9 +46,9 @@ def summarize(gold, results):
         if type(count) is not int or not 1 <= count <= 3 or status not in ("passed", "open"):
             raise ValueError(f"{key}: invalid cycle count or status")
         feedback = row["feedback"]
-        if not isinstance(feedback, list) or any(value not in FEEDBACK for value in feedback):
+        if not isinstance(feedback, list) or any(value not in FEEDBACK and value not in LEGACY_FEEDBACK for value in feedback):
             raise ValueError(f"{key}: unknown feedback disposition")
-        outcomes.update(feedback)
+        outcomes.update(LEGACY_FEEDBACK.get(value, value) for value in feedback)
         seen += 1
         hits += len(matched)
         defects += len(expected)

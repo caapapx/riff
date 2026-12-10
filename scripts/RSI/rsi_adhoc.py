@@ -165,10 +165,10 @@ class Adhoc(Continuity):
         p = r['request']
         r['drift'] = fingerprint(p['worktree'], p['scope']) != r['baseline']
         r['dispatch'] = False
-        r['next'] = {'ready': '核对工作区/在途后reserve', 'launching': '核对原调用；未知不重派',
-                     'running': '核对原句柄；继续等待或续接原worker', 'checking': '核对原检查进程；未知不释放',
-                     'awaiting_evidence': '执行声明检查并submit，或显式retry',
-                     'reported': '核对证据并accept；不重派', 'accepted': '本片已验收；交付授权另核对'}[r['state']]
+        r['next'] = {'ready': 'reserve after checking worktree/in-flight', 'launching': 'check original call; do not re-dispatch unknowns',
+                     'running': 'check original handle; keep waiting or resume the original worker', 'checking': 'check original check process; do not release unknowns',
+                     'awaiting_evidence': 'run the claimed check and submit, or explicitly retry',
+                     'reported': 'verify evidence and accept; do not re-dispatch', 'accepted': 'this slice is accepted; verify delivery authorization separately'}[r['state']]
         return r
 
     def reserve(self, task_id, session, external_running):

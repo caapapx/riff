@@ -1,10 +1,10 @@
 ---
 name: rsi-tick
-description: 检查在途工作的进度。
+description: Check the progress of in-flight work.
 ---
 
-查看当前任务、测试与审查回执，继续现有授权内的下一步。仅检查一次；周期任务需用户另行指定频率和范围。
+Look at the current task, test, and review receipts, and continue the next step within the existing authorization. Check once only; a recurring task needs the user to specify its frequency and scope separately.
 
-旧 Superagent 或 bot lane 请求转为 `rsi legacy preview` 的只读核对。派工或集成通过当前项目授权的入口执行。
+Route legacy Superagent or bot-lane requests to the read-only check in `rsi legacy preview`. Dispatch and integration go through the entry the current project authorizes.
 
-在仅支持文件读取的宿主，按仓库根目录 `.agents/skills/rsi-review/SKILL.md` 和 `.agents/skills/rsi-retro/SKILL.md` 路由到对应正文。
+On hosts that only support file reads, route to the corresponding source document at `.agents/skills/rsi-review/SKILL.md` and `.agents/skills/rsi-retro/SKILL.md` under the repository root.

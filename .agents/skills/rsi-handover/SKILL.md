@@ -1,8 +1,8 @@
 ---
 name: rsi-handover
-description: 跨宿主交接或恢复工作。
+description: Hand off or resume work across hosts.
 ---
 
-在项目指定的交接位置恢复目标、基线及指纹、剩余工作、验证、审查轮数和未决发现、授权范围。复用有身份与范围证据的在途任务或回执；先确认旧任务状态再决定是否补发。
+At the handoff location the project designates, recover the goal, baseline and its fingerprints, remaining work, verification, review round count and open findings, and authorization scope. Reuse in-flight tasks or receipts that have identity and scope evidence; confirm the old task's state before deciding whether to re-send.
 
-在仅支持文件读取的宿主，按仓库根目录 `.agents/skills/rsi-review/SKILL.md` 和 `.agents/skills/rsi-retro/SKILL.md` 路由到对应正文。
+On hosts that only support file reads, route to the corresponding source document at `.agents/skills/rsi-review/SKILL.md` and `.agents/skills/rsi-retro/SKILL.md` under the repository root.

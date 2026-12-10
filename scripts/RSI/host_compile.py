@@ -26,10 +26,11 @@ HOST_ALIASES = {
 
 SEMANTIC_CAPABILITIES = ('read_files', 'search_code')
 DEFAULT_NAME = 'rsi-reviewer'
-DEFAULT_DESCRIPTION = 'RSI 独立只读审查员，核查候选差异或投票。'
+DEFAULT_DESCRIPTION = 'Independent read-only RSI reviewer; audits candidate diffs or casts ballots.'
 DEFAULT_BODY = (
-    '先读目标 checkout 的 `AGENTS.md` 和 `.agents/skills/rsi-review/references/reviewer.md`，'
-    '只按该正文完成主会话指定的初审、复审或投票。权限限于只读，无子代理。'
+    'Read `AGENTS.md` in the target checkout and `.agents/skills/rsi-review/references/reviewer.md`. '
+    'Complete only the initial review, re-review, or ballot the main session asks for, exactly as that document specifies. '
+    'Read-only; no subagents.'
 )
 CODEX_DEFAULT_DESCRIPTION = 'Independent read-only RSI review or ballot'
 CODEX_DEFAULT_INSTRUCTIONS = (

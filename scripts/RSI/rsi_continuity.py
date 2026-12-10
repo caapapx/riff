@@ -213,20 +213,20 @@ class Continuity:
             text = '；'.join(value) if isinstance(value,list) else value
             if len(text)>budget:
                 clipped=True
-                return text[:budget]+'…[省略，须按需读取完整记录]'
+                return text[:budget]+'…[truncated; read the full record as needed]'
             return text
         # Safety/ownership and the full-read route precede long descriptive text.
-        text = (f"RSI续接 {alias} / revision {r['revision']}\n"
-                f"完整记录：continuity restore --id {alias}（省略约束时，任何写入/派发前必须读全）\n"
-                f"工作区：{section(r['worktree'],300)}\n"
-                f"原来源进程：{r['owner_observation']}；源码/规则漂移={r['drift']}；代理观察={len(r['agent_observations'])}，另有会话观察须核对\n"
-                "约束："+section(r['constraints'],850)+
-                "\n授权来源（不扩权）："+section(r['authorization_refs'],400)+
-                "\n目标："+section(r['goal'],450)+"\n下一步："+section(r['next_steps'],450)+
-                "\n证据索引："+section(r['evidence_refs'],400)+
-                f"\nRSI待处理={len(r['rsi_candidates'])}。按需调用 continuity restore --id {alias} 取详细状态。\n"
-                "先核对旧执行与当前规则再继续；unknown不重派，未验证不当通过。主控派有界任务、只读短回执；用户回复最多三句，持续推进已授权原主线。")
-        return ('摘要含省略；完整记录是边界核对依据。\n' if clipped else '')+text
+        text = (f"RSI resume {alias} / revision {r['revision']}\n"
+                f"Full record: continuity restore --id {alias} (when constraints are truncated, read it fully before any write/dispatch)\n"
+                f"Worktree: {section(r['worktree'],300)}\n"
+                f"Originating process: {r['owner_observation']}; source/rule drift={r['drift']}; agent observations={len(r['agent_observations'])}, plus session observations to reconcile\n"
+                "Constraints: "+section(r['constraints'],850)+
+                "\nAuthorization sources (no scope expansion): "+section(r['authorization_refs'],400)+
+                "\nGoal: "+section(r['goal'],450)+"\nNext steps: "+section(r['next_steps'],450)+
+                "\nEvidence index: "+section(r['evidence_refs'],400)+
+                f"\nRSI pending={len(r['rsi_candidates'])}. Call continuity restore --id {alias} as needed for detailed state.\n"
+                "Reconcile the old execution against current rules before continuing; do not re-dispatch unknowns, and do not pass unverified items. The controller dispatches bounded tasks with short read-only receipts; keep user replies to at most three sentences and keep advancing the authorized main line.")
+        return ('Summary is truncated; the full record is the basis for boundary checks.\n' if clipped else '')+text
 
     def bind_session(self, alias, session):
         self.record(alias)

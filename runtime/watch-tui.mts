@@ -1521,7 +1521,7 @@ function buildOverlayBox(
 export function renderTuiLayout(snap: WatchSnapshot, opts: TuiRenderOptions): { frame: string; hits: HitRegion[] } {
   const cols = Math.max(72, opts.cols)
   const rows = Math.max(22, opts.rows)
-  const lang: UiLang = opts.lang === 'en' ? 'en' : 'zh'
+  const lang: UiLang = opts.lang === 'zh' ? 'zh' : 'en'
   const view: TuiViewMode = opts.view ?? 'ops'
   const scope: WindowScope = opts.windowScope ?? snap.windowScope ?? 'all'
   const scrollOffset = opts.logScrollOffset ?? 0

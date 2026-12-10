@@ -64,8 +64,8 @@ class MigrationTest(unittest.TestCase):
     def test_feedback_denominators_and_cycle_cap(self):
         gold = {"a": ["F1", "F2"], "b": [], "c": [], "d": None, "e": ["F1"]}
         result = summarize(gold, {
-            "a": {"matched": ["F2"], "cycles": 3, "status": "open", "feedback": ["修复"]},
-            "b": {"matched": [], "cycles": 1, "status": "passed", "feedback": ["驳回"], "harmful": True},
+            "a": {"matched": ["F2"], "cycles": 3, "status": "open", "feedback": ["fixed"]},
+            "b": {"matched": [], "cycles": 1, "status": "passed", "feedback": ["rejected"], "harmful": True},
             "c": {"matched": [], "cycles": 2, "status": "passed", "feedback": [], "harmful": None},
         })
         self.assertEqual(result["reviewed_labelled_candidates"]["rate"], .75)
@@ -75,4 +75,7 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(result["clean_pending_adjudication"], 1)
         self.assertEqual(result["median_cycles_to_pass"], 1.5)
         self.assertEqual(result["open_at_three_cycles"], 1)
+        legacy = summarize({"a": []}, {"a": {"matched": [], "cycles": 1, "status": "passed",
+                                             "feedback": ["修复"], "harmful": False}})
+        self.assertEqual(legacy["feedback"]["fixed"], 1)
         self.assertIsNone(summarize({}, {})["recall_on_reviewed"]["rate"])

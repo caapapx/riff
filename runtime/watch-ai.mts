@@ -39,7 +39,7 @@ const SYSTEM_PROMPT = [
   'Rules: judge strictly from telemetry facts; highlight governance tax, sleep polling, blind reviewer reads, or missing L4/weigh gates.',
 ].join('\n')
 
-function buildPrompt(digest: ObserverDigest, reason: AiTriggerReason, lang: 'zh' | 'en' = 'zh'): string {
+function buildPrompt(digest: ObserverDigest, reason: AiTriggerReason, lang: 'zh' | 'en' = 'en'): string {
   const modeNote =
     reason === 'retro_deep'
       ? 'Deep RSI Kit Retro Mode: pinpoint root-cause rule/harness defects (missing weigh/review/L4/ledger/sleep polling/blind diff) and give concrete kit fixes.'
@@ -75,7 +75,7 @@ export function parseAiJudgeResponse(raw: string, backend: string, model: string
     latencyMs,
     intentClass: typeof obj.intent_class === 'string' ? obj.intent_class : 'unknown',
     driftRisk: drift,
-    diagnosis: typeof obj.diagnosis === 'string' ? obj.diagnosis.slice(0, 120) : '暂无明确诊断',
+    diagnosis: typeof obj.diagnosis === 'string' ? obj.diagnosis.slice(0, 120) : 'No clear diagnosis',
     kitRecommendations: recs,
     confidence: Math.max(0, Math.min(1, confRaw)),
   }
@@ -89,7 +89,7 @@ export function createInjectedLlmJudge(
   return {
     name,
     model,
-    async evaluate(digest, reason, signal, lang = 'zh') {
+    async evaluate(digest, reason, signal, lang = 'en') {
       const started = Date.now()
       try {
         const text = await invokeFn(buildPrompt(digest, reason, lang), signal)

@@ -121,7 +121,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 
 export function renderWatchWebHtml(): string {
   return `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1402,50 +1402,50 @@ dialog#inspector[open]:where(:not([data-closing]))::backdrop {
     </div>
 
     <nav class="nav-tabs" role="tablist" aria-label="Console Views">
-      <button class="nav-tab" role="tab" data-view="ops" aria-selected="true" id="tab-ops">01 控台</button>
-      <button class="nav-tab" role="tab" data-view="cost" aria-selected="false" id="tab-cost">02 成本</button>
-      <button class="nav-tab" role="tab" data-view="retro" aria-selected="false" id="tab-retro">03 复盘</button>
-      <button class="nav-tab" role="tab" data-view="inbox" aria-selected="false" id="tab-inbox"><span id="tab-inbox-label">04 收件箱</span><span class="badge badge-orange mono" id="inbox-tab-badge" style="display:none;margin-left:5px">0</span></button>
+      <button class="nav-tab" role="tab" data-view="ops" aria-selected="true" id="tab-ops">01 OPS</button>
+      <button class="nav-tab" role="tab" data-view="cost" aria-selected="false" id="tab-cost">02 COST</button>
+      <button class="nav-tab" role="tab" data-view="retro" aria-selected="false" id="tab-retro">03 RETRO</button>
+      <button class="nav-tab" role="tab" data-view="inbox" aria-selected="false" id="tab-inbox"><span id="tab-inbox-label">04 INBOX</span><span class="badge badge-orange mono" id="inbox-tab-badge" style="display:none;margin-left:5px">0</span></button>
     </nav>
 
     <div class="top-telemetry">
       <div class="stat-pill mono" id="chip-health"><span id="ch-dot">●</span><span class="chip-slot" id="ch-score">--</span><span class="chip-sep">·</span><span class="chip-slot" id="ch-tok">--</span><span class="chip-sep" id="ch-cost-sep" style="display:none">·</span><span class="chip-slot" id="ch-cost" style="display:none"></span><span class="chip-sep" id="ch-ttft-sep" style="display:none">·</span><span class="chip-slot" id="ch-ttft" style="display:none"></span></div>
       <div class="stat-pill mono"><span class="pulse-dot live" id="sse-dot"></span><span id="sse-status">SSE LIVE</span></div>
-      <button class="btn mono" id="btn-replay" type="button" title="回放当前会话历史">▶ 回放</button>
+      <button class="btn mono" id="btn-replay" type="button" title="Replay current session history">▶ Replay</button>
       <button class="btn mono" id="btn-window" type="button">W:ALL</button>
       <button class="btn mono" id="btn-lang" type="button">中|EN</button>
-      <button class="btn" id="btn-refresh" type="button" title="刷新">↻</button>
+      <button class="btn" id="btn-refresh" type="button" title="Refresh">↻</button>
     </div>
   </header>
 
   <div class="status-strip">
-    <div class="banner-line ok" id="action-banner">● 正在连接实时观测流…</div>
+    <div class="banner-line ok" id="action-banner">● Connecting to live observability stream…</div>
     <div style="display:flex;align-items:center;gap:10px">
-      <span class="hotkey-hint" id="hotkey-hint">1-4 视图 · / 搜索 · ↑↓ 会话 · R 刷新</span>
+      <span class="hotkey-hint" id="hotkey-hint">1-4 Views · / Search · ↑↓ Fleet · R Refresh</span>
       <div class="banner-line mono" id="status-notice" style="display:none"></div>
     </div>
   </div>
 
   <div class="replay-bar" id="replay-bar" aria-label="Session Replay Controls">
     <span class="badge badge-warm mono" id="replay-badge">REPLAY</span>
-    <button class="btn mono" id="btn-replay-prev" type="button" title="后退一步">◀</button>
+    <button class="btn mono" id="btn-replay-prev" type="button" title="Step back">◀</button>
     <button class="btn btn-primary mono" id="btn-replay-play" type="button">⏸</button>
-    <button class="btn mono" id="btn-replay-next" type="button" title="前进一步">▶|</button>
+    <button class="btn mono" id="btn-replay-next" type="button" title="Step forward">▶|</button>
     <input class="replay-slider" id="replay-slider" type="range" min="0" max="1" value="0" aria-label="Replay position">
     <span class="replay-meta" id="replay-meta">0 / 0</span>
     <button class="btn mono" id="btn-replay-speed" type="button">1x</button>
-    <button class="btn mono" id="btn-replay-exit" type="button">✕ 退出</button>
+    <button class="btn mono" id="btn-replay-exit" type="button">✕ Exit</button>
   </div>
 
   <main class="workspace-grid">
     <!-- Left Column: Multi-Host Telemetry -->
     <section class="mission-panel" aria-label="Multi-Host Session Fleet">
       <div class="col-header">
-        <h2 class="col-title" id="fleet-title">多宿主遥测</h2>
+        <h2 class="col-title" id="fleet-title">TELEMETRY FLEET</h2>
         <span class="badge badge-warm mono" id="fleet-count">0</span>
       </div>
       <div class="filter-row" id="host-filters"></div>
-      <input class="search-input" id="fleet-search" type="search" placeholder="筛选会话 / 宿主 / 模型…">
+      <input class="search-input" id="fleet-search" type="search" placeholder="Filter session / host / model…">
       <div class="scroller" id="fleet-list"></div>
       <div id="fleet-alert-slot"></div>
     </section>
@@ -1453,11 +1453,11 @@ dialog#inspector[open]:where(:not([data-closing]))::backdrop {
     <!-- Center Column: Mission Control -->
     <section class="mission-panel" aria-label="RSI Mission Control">
       <div class="col-header">
-        <h2 class="col-title" id="center-heading" tabindex="-1">RSI 任务主控台</h2>
+        <h2 class="col-title" id="center-heading" tabindex="-1">01 RSI MISSION CONTROL</h2>
         <div style="display:flex;gap:6px;align-items:center">
           <span class="badge mono" id="center-target">--</span>
-          <button class="btn btn-primary" id="btn-ai-top" type="button">AI 体检</button>
-          <button class="btn" id="btn-export-top" type="button">导出草稿</button>
+          <button class="btn btn-primary" id="btn-ai-top" type="button">Fast AI Audit</button>
+          <button class="btn" id="btn-export-top" type="button">Export Draft</button>
         </div>
       </div>
       <div class="scroller center-view-body" id="center-body"></div>
@@ -1467,7 +1467,7 @@ dialog#inspector[open]:where(:not([data-closing]))::backdrop {
     <aside class="right-split" aria-label="Swimlane and Live Logs">
       <section class="mission-panel">
         <div class="col-header">
-          <h2 class="col-title" id="swim-title">泳道矩阵 · 归因</h2>
+          <h2 class="col-title" id="swim-title">SWIMLANE · ATTRIBUTION</h2>
           <span class="badge badge-warm mono" id="swim-badge">LIVE</span>
         </div>
         <div class="scroller" id="swim-body"></div>
@@ -1475,12 +1475,12 @@ dialog#inspector[open]:where(:not([data-closing]))::backdrop {
 
       <section class="mission-panel void-log">
         <div class="col-header">
-          <h2 class="col-title" id="log-title">运行日志 · tail -f</h2>
+          <h2 class="col-title" id="log-title">RUNTIME LOG · tail -f</h2>
           <div style="display:flex;gap:5px;align-items:center">
-            <span class="badge badge-warm mono" id="log-phase-chip" style="display:none;cursor:pointer" title="点击清除阶段过滤"></span>
+            <span class="badge badge-warm mono" id="log-phase-chip" style="display:none;cursor:pointer" title="Click to clear the phase filter"></span>
             <button class="filter-pill" data-loglvl="all" aria-pressed="true" type="button">ALL</button>
             <button class="filter-pill" data-loglvl="warn" aria-pressed="false" type="button">WARN+</button>
-            <button class="btn" id="btn-clear-log" type="button" style="padding:2.5px 8px;font-size:10.5px">清空</button>
+            <button class="btn" id="btn-clear-log" type="button" style="padding:2.5px 8px;font-size:10.5px">Clear</button>
           </div>
         </div>
         <div class="scroller log-feed" id="log-body"></div>
@@ -1492,8 +1492,8 @@ dialog#inspector[open]:where(:not([data-closing]))::backdrop {
 
 <dialog id="inspector" closedby="any" aria-labelledby="modal-title">
   <div class="modal-head">
-    <strong id="modal-title" style="font-size:13.5px;letter-spacing:0.01em">详情</strong>
-    <button class="btn" id="btn-close-modal" type="button">Esc / 关闭</button>
+    <strong id="modal-title" style="font-size:13.5px;letter-spacing:0.01em">Details</strong>
+    <button class="btn" id="btn-close-modal" type="button">Esc / Close</button>
   </div>
   <div class="modal-body" id="modal-body"></div>
 </dialog>
@@ -1615,7 +1615,7 @@ dialog#inspector[open]:where(:not([data-closing]))::backdrop {
     return h > 0 ? h + ':' + String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0') : String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
   };
   const healthColor = (score) => score >= 85 ? '#30D158' : score >= 70 ? '#E8BE82' : score >= 50 ? '#FF9F0A' : '#FF453A';
-  const lang = () => state.data?.ui?.lang === 'en' ? 'en' : 'zh';
+  const lang = () => state.data?.ui?.lang === 'zh' ? 'zh' : 'en';
   const t = (zh, en) => lang() === 'en' ? en : zh;
   const locGateLabel = (ck) => {
     if (lang() !== 'en') return ck.label;
@@ -1659,6 +1659,19 @@ dialog#inspector[open]:where(:not([data-closing]))::backdrop {
           .replace(/^(T\\d+\\.s\\d+)\\s+改(\\d+)\\s+测(\\d+)$/, '$1 edits:$2 tests:$3')
           .replace(/^浏览器\\s+(\\d+)\\s+次\\s*·\\s*pack\\s+(\\d+)\\s+次$/, 'browser $1 · pack $2');
     return { ...lane, label, role, currentAction, detail };
+  };
+  const locAlert = (a) => {
+    if (lang() !== 'en') return a.message;
+    switch (a.code) {
+      case 'sleep_polling': return 'sleep polling x' + a.count + ' (~' + a.estimatedWastedTokens + ' tokens wasted)';
+      case 'heavy_reviewer_blind_read': return 'reviewer blind-read >1MB (no scoped diff)';
+      case 'missing_ledger': return 'missing .git/rsi-observations.sqlite3 ledger';
+      case 'dirty_tree_unsplit': return a.count + ' dirty files with 0 commits';
+      case 'context_bloat': return 'context bloated to ' + a.count + ' tokens';
+      case 'coord_status_polling': return 'swarm/board status polling x' + a.count;
+      case 'compaction_amnesia_risk': return a.count + ' heavy context compactions (contract amnesia risk)';
+      default: return a.message;
+    }
   };
   const locAttrLabel = (a) => {
     if (lang() !== 'en') return a.label;
@@ -2256,7 +2269,7 @@ dialog#inspector[open]:where(:not([data-closing]))::backdrop {
           const html = curAlerts.map((a) =>
             '<div class="card"><div class="kv-row"><span class="badge ' +
             (a.severity === 'crit' ? 'badge-red' : 'badge-orange') + '">' + esc(a.severity.toUpperCase()) + '</span><span class="mono" style="color:var(--label-3)">' +
-            esc(a.code) + '</span></div><div style="margin-top:8px;color:var(--label-1)">' + esc(a.message) + '</div></div>'
+            esc(a.code) + '</span></div><div style="margin-top:8px;color:var(--label-1)">' + esc(locAlert(a)) + '</div></div>'
           ).join('');
           openInspector(t('反模式告警 (' + curAlerts.length + ')', 'Alerts (' + curAlerts.length + ')'), html);
         });

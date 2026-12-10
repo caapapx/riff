@@ -13,7 +13,7 @@ SOURCE = Path(__file__).resolve().parents[2]
 NODE = shutil.which('node')
 PYTHON = (sys.executable, '-B', str(SOURCE / 'rsi'))
 TYPESCRIPT = (NODE, str(SOURCE / 'runtime/session.mts'))
-REQUEST = {'project': '示例', 'module': 'routing', 'candidate': '𐐀-01', 'phase': 'validate',
+REQUEST = {'project': 'café', 'module': 'routing', 'candidate': '𐐀-01', 'phase': 'validate',
            'environment': 'test', 'activity': 'diagnose', 'risk': 'medium', 'boundary': 'none',
            'project_review': 'independent', 'sync_review': 'waivable', 'experiment': 'pilot', 'pilot_eligible': True}
 
@@ -58,7 +58,7 @@ class TypeScriptMigrationTest(unittest.TestCase):
                 self.assertEqual(self.invoke(PYTHON, 'decide', '--input', '-', data=request),
                                  self.invoke(TYPESCRIPT, 'decide', '--input', '-', data=request))
         for cost in ('1.0', '-0.0', '0.00001', '0.0001', '1.2e+16', '1e+100', '9007199254740993', '5e-324'):
-            model = {'model': '模型', 'tier': 'fast', 'role': 'analyze', 'effort': None,
+            model = {'model': 'mödel', 'tier': 'fast', 'role': 'analyze', 'effort': None,
                      'qualified': True, 'cost': '__number__', 'latency_ms': 0}
             raw = json.dumps({**REQUEST, 'models': [model]}, ensure_ascii=False).replace('"__number__"', cost)
             with self.subTest(cost=cost):

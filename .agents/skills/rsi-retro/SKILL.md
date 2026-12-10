@@ -1,20 +1,20 @@
 ---
 name: rsi-retro
-description: 审查规则变更、漏报事故、重复误报、审查轮数增长或请求夜间审计时，校准代码审查员并回放评测。
+description: Use when reviewing rule changes, missed-defect incidents, recurring false positives, growing review rounds, or a request for a nightly audit, to calibrate the code reviewer and replay evaluations.
 ---
 
-# 审查员校准
+# Reviewer calibration
 
-每起事故进入项目既有 incident 索引，关联引入差异、修前基线、fix-forward 或回滚、原始失败及正常邻例。熟悉该代码的工程师核实缺陷位置、触发条件和正确行为；未核实的记录保留待标注。已修复或已有回归测试，单凭这一点不能充当审查评测的人工标签。
+Each incident enters the project's existing incident index, linked to the introducing diff, the pre-fix baseline, the fix-forward or rollback, the original failure, and normal neighbors. An engineer familiar with the code verifies the defect location, trigger condition, and correct behavior; unverified records stay flagged for annotation. Being already fixed or having a regression test does not by itself qualify as a human label for review evaluation.
 
-审查员规则、模型、过滤条件或投票机制变化时，用同一版本的完整人工核实样本和已知干净候选，对旧版及候选各做一次盲审。只交付当时可见的原始需求、契约与 diff，隐藏修复、回滚和标准答案。在既有事故/复盘记录里保存样本版本、reviewer/模型、回执和遗漏；不完整的回放明确列覆盖率。没有人工金标时先记录缺口，合成用例只验流程。
+When reviewer rules, models, filters, or the voting mechanism change, run one blind review each for the old version and the candidate, using the same version's complete human-verified samples and known-clean candidates. Deliver only the original requirement, contract, and diff visible at the time; hide the fix, rollback, and ground truth. Save the sample version, reviewer/model, receipts, and misses in the existing incident/retro records; list coverage explicitly for incomplete replays. With no human gold labels, record the gap first; synthetic cases only validate the process.
 
-每条已审意见由维护者标记「修复／驳回／有意为之／无关紧要／待裁定」，关联稳定发现编号、类别、证据及复审轮次。另行标注采纳建议是否会引入错误。先看人工确认缺陷的召回率（命中不同缺陷数 / 金标缺陷数），再看干净样本有害建议率（至少一条有害建议的干净候选 / 已审干净候选）和通过所需轮数（已通过事项列中位数，同时列未通过及达到三轮上限数）。分母为零写 N/A。评论量、票数或作者点了完成都不能代替真值。
+A maintainer marks each reviewed opinion "fixed / rejected / intentional / immaterial / pending", linked to a stable finding ID, category, evidence, and re-review round. Separately flag whether adopting a suggestion would introduce an error. Look first at recall on human-confirmed defects (distinct defects matched / gold defects), then at the harmful-suggestion rate on clean samples (clean candidates with at least one harmful suggestion / reviewed clean candidates) and the rounds needed to pass (median across passed items, also listing the failed count and how many hit the three-round cap). Write N/A when the denominator is zero. Comment volume, vote count, or the author clicking done cannot substitute for ground truth.
 
-同类漏报优先补可复现回归；确定性约束可以编码成 lint；上下文丢失修入口，判断口径错误修 reviewer 正文。每次一个改进假设，在同一批次上对照，出现新严重漏报或有害建议时带证据重新评估。复审核心规则见 `.agents/skills/rsi-review/SKILL.md`。
+For repeated misses of the same class, add a reproducible regression first; deterministic constraints can be encoded as lint; fix the entry for lost context and the reviewer document for wrong judgment criteria. One improvement hypothesis per change, compared on the same batch; re-evaluate with evidence when a new severe miss or harmful suggestion appears. The core re-review rules are in `.agents/skills/rsi-review/SKILL.md`.
 
-有已授权的每日调度时回放上述冻结样本。夜间只读检查固定代码版本，既有发现按根因去重进入单独待核实队列；不触发自动改码、提交或重新打开无关 PR。启用调度由目标项目决定，记录时间、范围、预算、回执与停止条件。
+With an authorized daily schedule, replay the frozen samples above. The nightly read-only run pins the code version, and existing findings de-duplicate by root cause into a separate pending-verification queue; it does not trigger auto-edits, commits, or reopening unrelated PRs. Whether to enable the schedule is the target project's decision; record the time, scope, budget, receipts, and stop conditions.
 
-### 汇总一批回放
+### Summarizing a replay batch
 
-运行 `rsi review-metrics gold.json results.json`。两份输入沿用同一批次的候选 ID。金标映射示例 `{"incident-A":["F1"],"clean-B":[],"pending-C":null}`，依次表示核实的缺陷编号、已知干净、尚未标注。结果示例 `{"incident-A":{"matched":["F1"],"cycles":2,"status":"passed","feedback":["修复"]},"clean-B":{"matched":[],"cycles":1,"status":"passed","feedback":[],"harmful":false}}`。`matched` 取维护者核实命中的金标编号。`status` 为 `passed` 或 `open`。干净样本的 `harmful` 由维护者裁定，待判用 `null`。每次固定输入哈希、规则哈希和模型，将汇总附到既有复盘；缺失回放单独反映在覆盖率里。
+Run `rsi review-metrics gold.json results.json`. Both inputs use the same batch's candidate IDs. Gold example: `{"incident-A":["F1"],"clean-B":[],"pending-C":null}` — verified defect IDs, known clean, and not yet labelled, respectively. Results example: `{"incident-A":{"matched":["F1"],"cycles":2,"status":"passed","feedback":["fixed"]},"clean-B":{"matched":[],"cycles":1,"status":"passed","feedback":[],"harmful":false}}`. `matched` takes the gold IDs the maintainer verified as matched. `status` is `passed` or `open`. A clean sample's `harmful` is adjudicated by the maintainer, with `null` for pending. Pin the input hash, rule hash, and model each time, and attach the summary to the existing retro; missing replays are reflected separately in coverage. Legacy Chinese dispositions (`修复`/`驳回`/`有意为之`/`无关紧要`/`待裁定`) are still accepted and normalized.

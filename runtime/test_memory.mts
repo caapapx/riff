@@ -641,7 +641,7 @@ test('CompoundMemoryStore automatically migrates v1 DB to fts_version=2 without 
           id UNINDEXED, repo, fingerprint, file_patterns, error_signature, rule_text, tokenize='unicode61'
         );
       `)
-      // Simulate v1 un-bigramized Chinese row in both lessons and lessons_fts (no meta table yet)
+      // Simulate a v1 un-bigramized Chinese row in both lessons and lessons_fts (no meta table yet)
       legacy
         .prepare(
           `INSERT INTO lessons (id, repo, fingerprint, file_patterns_json, error_signature, rule_text, source_sha, hit_count, recall_count, last_verified_at, status, created_at, updated_at)

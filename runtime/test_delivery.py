@@ -97,7 +97,7 @@ class DeliveryTest(unittest.TestCase):
         rejected = (
             None, replace(grant, revoked=True), replace(grant, expires_at=NOW),
             replace(grant, starts_at=NOW + timedelta(seconds=1)), replace(grant, run_id='wrong-candidate'),
-            replace(grant, environment='239'), replace(grant, steps=frozenset({'rollback'})),
+            replace(grant, environment='host-a'), replace(grant, steps=frozenset({'rollback'})),
         )
         for entry in rejected:
             with self.subTest(grant=entry):
@@ -277,7 +277,7 @@ DeliveryStore(Path(database)).advance(run, operations={'publish': Operation('iso
     def test_refuses_live_environment_wrong_port_and_forward_dependency(self):
         step = Step('deploy', 'publish', 'isolated_write')
         with self.assertRaises(ValueError):
-            Plan('demo-project', CANDIDATE, '239', (step,))
+            Plan('demo-project', CANDIDATE, 'host-a', (step,))
         with self.assertRaises(ValueError):
             Plan('demo-project', CANDIDATE, 'isolated', (replace(step, requires=('later',)),))
         run = self.store.register(Plan('demo-project', CANDIDATE, 'isolated', (step,)))
@@ -308,7 +308,7 @@ DeliveryStore(Path(database)).advance(run, operations={'publish': Operation('iso
             )
             self.assertEqual(projection(result)['deploy'], ('succeeded', None))
 
-        for rejected in ('239', '251', 'prod', 'staging', ''):
+        for rejected in ('host-a', 'host-b', 'prod', 'staging', ''):
             with self.subTest(environment=rejected):
                 with self.assertRaises(ValueError):
                     Plan('demo-project', CANDIDATE, rejected, (step,))
@@ -448,7 +448,7 @@ DeliveryStore(Path(database)).advance(run, operations={'publish': Operation('iso
         )
         self.assertFalse(merge_verdict.allowed)
         self.assertIn('prod_release', merge_verdict.redlines)
-        for forbidden_env in ('prod', '239', 'staging'):
+        for forbidden_env in ('prod', 'host-a', 'staging'):
             with self.assertRaises(ValueError):
                 DeliveryWindow(
                     ref='win-bad-env',

@@ -57,7 +57,7 @@ const USAGE = [
   '  --no-persist          Skip writing snapshot cache and daily-metrics.jsonl',
   '  --view <mode>         ops | cost | retro (default: ops)',
   '  --window <scope>      task | 30m | all (default: task in --live, all otherwise)',
-  '  --lang <zh|en>        UI and AI output language (default: zh)',
+  '  --lang <en|zh>        UI and AI output language (default: en)',
   '  --no-mouse            Disable terminal SGR 1006 mouse click/scroll support',
   '  --speed <n>           Replay speed multiplier (default: 40 events/tick)',
   '  --cols <n>            Override terminal columns',
@@ -276,7 +276,7 @@ async function run(): Promise<void> {
     return
   }
 
-  let lang: UiLang = values.lang === 'en' ? 'en' : 'zh'
+  let lang: UiLang = values.lang === 'zh' ? 'zh' : 'en'
   let view: TuiViewMode = parseViewFlag(values.view)
   const root = realpathSync(values.root ?? values.repo ?? '.')
   const preferredHost = parsePreferredHost(values.host)

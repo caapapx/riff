@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """RSI CLI (feature 107 ledger compatibility).
 
-归档/历史：当前单写者流程不使用本 CLI；仅用于排查旧账本记录，执行与授权见 AGENTS.md。
+Archived/legacy: the current single-writer flow does not use this CLI; keep it only for probing old ledger records. See AGENTS.md for execution and authorization.
 
 Commands mirror specs/107-superagent-development/contracts/controller-task-protocol.md.
 Output is JSON on stdout; failures exit 2 with a reason on stderr.  This tool never

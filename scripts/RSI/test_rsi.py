@@ -114,7 +114,7 @@ class LedgerTest(unittest.TestCase):
             "kind": "review", "sha": sha, "verdict": "PASS", "source": "reviewer", "reason": "",
         })
         self.store.record_evidence(self.token, "t1", {
-            "kind": "approval", "sha": sha, "user_quote": "可以合", "source": "user", "scopes": ["merge"],
+            "kind": "approval", "sha": sha, "user_quote": "ok to merge", "source": "user", "scopes": ["merge"],
         })
         self.store.mark_ready(self.token, "t1")
         result = integrate(self.store, self.token, ["t1"])
@@ -184,7 +184,7 @@ class LedgerTest(unittest.TestCase):
         self.store.report(claim["attempt_token"], {"status": "DONE", "sha": sha})
         verify(self.store, self.token, "t1", "ok")
         self.store.record_evidence(self.token, "t1", {
-            "kind": "approval", "sha": sha, "user_quote": "可以合", "source": "user", "scopes": ["merge"],
+            "kind": "approval", "sha": sha, "user_quote": "ok to merge", "source": "user", "scopes": ["merge"],
         })
         self.store.mark_ready(self.token, "t1")
         head = git(self.root / ".worktrees/integration", "rev-parse", "HEAD")
@@ -226,7 +226,7 @@ class LedgerTest(unittest.TestCase):
             self.store.report(claims[task_id]["attempt_token"], {"status": "DONE", "sha": sha})
             verify(self.store, self.token, task_id, "ok")
             self.store.record_evidence(self.token, task_id, {
-                "kind": "approval", "sha": sha, "user_quote": "可以合",
+                "kind": "approval", "sha": sha, "user_quote": "ok to merge",
                 "source": "user", "scopes": ["merge"]})
             self.store.mark_ready(self.token, task_id)
         result = integrate(self.store, self.token, ["t1", "t2"])
@@ -249,7 +249,7 @@ class LedgerTest(unittest.TestCase):
             self.store.report(claim["attempt_token"], {"status": "DONE", "sha": sha})
             verify(self.store, self.token, task_id, "ok")
             self.store.record_evidence(self.token, task_id, {
-                "kind": "approval", "sha": sha, "user_quote": "可以合",
+                "kind": "approval", "sha": sha, "user_quote": "ok to merge",
                 "source": "user", "scopes": ["merge"]})
             self.store.mark_ready(self.token, task_id)
         head = git(self.root / ".worktrees/integration", "rev-parse", "HEAD")
