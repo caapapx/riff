@@ -79,7 +79,24 @@ def legacy_plan(target, plan):
     return history['prior'], old['upgradable'], retire
 
 
-def install(target, apply=False, migrate_legacy=False):
+def _load_host_compile():
+    try:
+        import host_compile
+        return host_compile
+    except ImportError:
+        import importlib.util
+        module_path = Path(__file__).with_name('host_compile.py')
+        if not module_path.is_file():
+            raise ValueError('host_compile.py not available for host projection')
+        spec = importlib.util.spec_from_file_location('host_compile', module_path)
+        if spec is None or spec.loader is None:
+            raise ValueError('unable to load host_compile.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+
+def install(target, apply=False, migrate_legacy=False, host='neutral'):
     target = Path(target).resolve(strict=True)
     if target != project_root(target):
         raise ValueError('target must be a Git worktree root')
@@ -96,6 +113,8 @@ def install(target, apply=False, migrate_legacy=False):
             raise ValueError('invalid prior lock manifest digest')
     plan = {name: (ROOT / name).read_bytes() for name in PROJECTION}
     plan[LAUNCHER] = (ROOT / 'integration/launch.py').read_bytes()
+    if host is not None and host != 'neutral':
+        plan.update(_load_host_compile().compile_install_projections(host, root=ROOT))
     old_release, old_upgrades, retire = legacy_plan(target, plan)
     replacements = []
     for name, payload in plan.items():
@@ -151,16 +170,24 @@ def package(host, output):
     manifest = output / ('.claude-plugin/plugin.json' if host == 'claude' else 'plugin.json')
     if host == 'claude':
         (output / 'agents').mkdir()
-        body = (ROOT / '.claude/agents/rsi-reviewer.md').read_text()
-        body = body.replace('.agents/skills/rsi-review/references/reviewer.md',
-                            '${CLAUDE_PLUGIN_ROOT}/skills/rsi-review/references/reviewer.md')
-        (output / 'agents/rsi-reviewer.md').write_text(body.replace('permissionMode: plan\n', ''))
+        try:
+            rendered = _load_host_compile().compile_reviewer('claude', root=ROOT, plugin_mode=True)
+        except ValueError:
+            body = (ROOT / '.claude/agents/rsi-reviewer.md').read_text()
+            body = body.replace('.agents/skills/rsi-review/references/reviewer.md',
+                                '${CLAUDE_PLUGIN_ROOT}/skills/rsi-review/references/reviewer.md')
+            rendered = body.replace('permissionMode: plan\n', '')
+        (output / 'agents/rsi-reviewer.md').write_text(rendered)
         binary = output / 'bin/rsi'
         binary.parent.mkdir()
         binary.write_text('#!/bin/sh\nexec python3 -I -B "$(dirname "$0")/../rsi" "$@"\n')
         binary.chmod(0o755)
     else:
         metadata['$schema'] = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
+        if host in ('kimi', 'antigravity'):
+            (output / 'agents').mkdir()
+            rendered = _load_host_compile().compile_reviewer(host, root=ROOT)
+            (output / 'agents/rsi-reviewer.md').write_text(rendered)
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text(json.dumps(metadata, indent=2) + '\n')
     (output / 'release-lock.json').write_text(json.dumps(pin, indent=2, sort_keys=True) + '\n')

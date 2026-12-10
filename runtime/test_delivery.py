@@ -9,7 +9,21 @@ from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
 
-from delivery import DeliveryStore, Grant, Operation, Outcome, Plan, Step
+from delivery import (
+    DELIVERY_TOPOLOGY_LADDER,
+    DeliveryStore,
+    DeliveryWindow,
+    ENVIRONMENT_ROLES,
+    Grant,
+    Operation,
+    Outcome,
+    Plan,
+    SAFE_PLAN_ENVIRONMENTS,
+    Step,
+    classify_readiness_blocker,
+    detect_hard_redlines,
+    ladder_allows,
+)
 
 
 NOW = datetime(2026, 12, 7, tzinfo=timezone.utc)
@@ -270,6 +284,182 @@ DeliveryStore(Path(database)).advance(run, operations={'publish': Operation('iso
         for ports in ({}, {'publish': Operation('probe_only', lambda _: self.fail('wrong port called'))}):
             status = projection(self.advance(run, ports, self.authorize(run, 'deploy')))
             self.assertEqual(status['deploy'], ('pending', 'operation_unavailable'))
+
+    def test_abstract_environment_roles_and_frozen_hash_preservation(self):
+        self.assertEqual(ENVIRONMENT_ROLES, ('local', 'dev_canary', 'staging', 'prod'))
+        self.assertEqual(SAFE_PLAN_ENVIRONMENTS, ('isolated', 'local', 'dev_canary'))
+        step = Step('deploy', 'publish', 'isolated_write')
+        isolated = Plan('demo-project', CANDIDATE, 'isolated', (step,))
+        expected_frozen = (
+            f'{{"candidate":"{CANDIDATE}","environment":"isolated","project":"demo-project",'
+            '"rollback_candidate":null,"steps":[{"action":"publish","effect":"isolated_write",'
+            '"id":"deploy","on_failure":null,"requires":[]}]}'
+        )
+        self.assertEqual(isolated.frozen, expected_frozen)
+
+        for role in ('local', 'dev_canary'):
+            plan = Plan('demo-project', CANDIDATE, role, (step,))
+            run = self.store.register(plan)
+            grant = Grant('owner', run, role, frozenset({'deploy'}), NOW, NOW + timedelta(hours=1))
+            result = self.advance(
+                run,
+                {'publish': Operation('isolated_write', lambda req: Outcome('succeeded', f'{req.environment}:ok'))},
+                grant,
+            )
+            self.assertEqual(projection(result)['deploy'], ('succeeded', None))
+
+        for rejected in ('239', '251', 'prod', 'staging', ''):
+            with self.subTest(environment=rejected):
+                with self.assertRaises(ValueError):
+                    Plan('demo-project', CANDIDATE, rejected, (step,))
+
+    def test_topology_ladder_and_readiness_blocker_offline_degradation(self):
+        self.assertEqual(
+            DELIVERY_TOPOLOGY_LADDER,
+            ('prepare', 'local_commit', 'verify_ci', 'canary_or_preview', 'publish_pr', 'merge_or_release'),
+        )
+        self.assertTrue(ladder_allows('canary_or_preview', 'local_commit'))
+        self.assertTrue(ladder_allows('canary_or_preview', 'canary_or_preview'))
+        self.assertFalse(ladder_allows('local_commit', 'canary_or_preview'))
+
+        for reason in ('env_unreachable', 'env_unreachable:host-a-ssh-timeout', 'channel_unavailable', 'offline'):
+            with self.subTest(reason=reason):
+                classified = classify_readiness_blocker(reason, requested_action='canary_or_preview')
+                self.assertEqual(classified.category, 'env_unreachable')
+                self.assertFalse(classified.is_code_failure)
+                self.assertTrue(classified.can_degrade_offline)
+                self.assertEqual(classified.degraded_action, 'local_commit')
+
+        prep_only = classify_readiness_blocker('env_unreachable', requested_action='prepare')
+        self.assertEqual(prep_only.degraded_action, 'prepare')
+
+        failed = classify_readiness_blocker('candidate-failed:smoke')
+        self.assertEqual(failed.category, 'candidate_failed')
+        self.assertTrue(failed.is_code_failure)
+        self.assertFalse(failed.can_degrade_offline)
+        self.assertIsNone(failed.degraded_action)
+
+        grant_needed = classify_readiness_blocker('grant_required')
+        self.assertEqual(grant_needed.category, 'grant_required')
+        self.assertFalse(grant_needed.is_code_failure)
+        self.assertFalse(grant_needed.can_degrade_offline)
+
+        ready = classify_readiness_blocker(None)
+        self.assertEqual(ready.category, 'ready')
+        self.assertFalse(ready.is_code_failure)
+
+    def test_delivery_window_enforces_matrix_and_hard_redlines(self):
+        window = DeliveryWindow(
+            ref='win-fix-01',
+            project='demo-project',
+            environment='dev_canary',
+            change_kinds=frozenset({'fix', 'docs_test'}),
+            reversibility_levels=frozenset({'git_revert_only', 'config_toggle'}),
+            max_action='canary_or_preview',
+            starts_at=NOW,
+            expires_at=NOW + timedelta(hours=2),
+            candidate=CANDIDATE,
+        )
+        self.assertTrue(
+            window.allows(
+                project='demo-project',
+                environment='dev_canary',
+                change_kind='fix',
+                reversibility='git_revert_only',
+                action='canary_or_preview',
+                now=NOW,
+                candidate=CANDIDATE,
+            )
+        )
+        self.assertFalse(
+            window.allows(
+                project='demo-project',
+                environment='dev_canary',
+                change_kind='feature',
+                reversibility='git_revert_only',
+                action='local_commit',
+                now=NOW,
+                candidate=CANDIDATE,
+            )
+        )
+        self.assertFalse(
+            window.allows(
+                project='demo-project',
+                environment='dev_canary',
+                change_kind='fix',
+                reversibility='stateful_migration',
+                action='local_commit',
+                now=NOW,
+                candidate=CANDIDATE,
+            )
+        )
+        self.assertFalse(
+            window.allows(
+                project='demo-project',
+                environment='dev_canary',
+                change_kind='fix',
+                reversibility='git_revert_only',
+                action='publish_pr',
+                now=NOW,
+                candidate=CANDIDATE,
+            )
+        )
+
+        # Hard redlines reject even if a window is constructed with broad change_kinds/reversibility
+        permissive_window = DeliveryWindow(
+            ref='win-broad',
+            project='demo-project',
+            environment='local',
+            change_kinds=frozenset({'fix', 'security_auth'}),
+            reversibility_levels=frozenset({'git_revert_only', 'irreversible'}),
+            max_action='merge_or_release',
+            starts_at=NOW,
+            expires_at=NOW + timedelta(hours=1),
+        )
+        for kwargs, expected_redline in (
+            ({'change_kind': 'security_auth', 'reversibility': 'git_revert_only'}, 'acl_bypass'),
+            ({'change_kind': 'fix', 'reversibility': 'irreversible'}, 'destructive_migration'),
+            ({'change_kind': 'fix', 'reversibility': 'git_revert_only', 'touches_foreign_dirty_files': True}, 'foreign_dirty_write'),
+            ({'change_kind': 'fix', 'reversibility': 'git_revert_only', 'failing_required_checks': True}, 'failing_test_bypass'),
+            ({'change_kind': 'fix', 'reversibility': 'git_revert_only', 'acl_bypass_requested': True}, 'acl_bypass'),
+        ):
+            verdict = permissive_window.check(
+                project='demo-project',
+                environment='local',
+                action='local_commit',
+                now=NOW,
+                **kwargs,
+            )
+            self.assertFalse(verdict.allowed)
+            self.assertIn(expected_redline, verdict.redlines)
+
+        self.assertIn('prod_release', detect_hard_redlines(environment='prod'))
+        self.assertEqual(
+            detect_hard_redlines(environment='dev_canary', action='merge_or_release'),
+            ('prod_release',),
+        )
+        merge_verdict = permissive_window.check(
+            project='demo-project',
+            environment='local',
+            change_kind='fix',
+            reversibility='git_revert_only',
+            action='merge_or_release',
+            now=NOW,
+        )
+        self.assertFalse(merge_verdict.allowed)
+        self.assertIn('prod_release', merge_verdict.redlines)
+        for forbidden_env in ('prod', '239', 'staging'):
+            with self.assertRaises(ValueError):
+                DeliveryWindow(
+                    ref='win-bad-env',
+                    project='demo-project',
+                    environment=forbidden_env,
+                    change_kinds=frozenset({'fix'}),
+                    reversibility_levels=frozenset({'git_revert_only'}),
+                    max_action='local_commit',
+                    starts_at=NOW,
+                    expires_at=NOW + timedelta(hours=1),
+                )
 
 
 if __name__ == '__main__':

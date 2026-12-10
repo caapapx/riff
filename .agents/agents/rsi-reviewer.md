@@ -1,16 +1,10 @@
 ---
 name: rsi-reviewer
 description: "RSI 独立只读审查员，核查候选差异或投票。"
-tools:
-  - Read
-  - Grep
-  - Glob
-disallowedTools:
-  - Bash
-  - Edit
-  - Write
-  - Agent
-  - Skill
+readonly: true
+capabilities:
+  - read_files
+  - search_code
 subagents: []
 ---
 

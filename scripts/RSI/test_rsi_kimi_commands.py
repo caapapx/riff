@@ -60,19 +60,35 @@ class KimiBotCommandsTest(unittest.TestCase):
             wrapper = (SRC / '.claude/commands' / (path.parent.name + '.md')).read_text()
             self.assertIn(str(path), wrapper)
             self.assertEqual(wrapper.count('$ARGUMENTS'), 1)
+        from host_compile import compile_reviewer
+
         header, body = frontmatter(SRC / '.agents/agents/rsi-reviewer.md')
         fields = {line.split(":", 1)[0] for line in header.splitlines() if not line.startswith(" ")}
-        self.assertEqual(fields, {"name", "description", "tools", "disallowedTools", "subagents"})
+        self.assertEqual(fields, {"name", "description", "readonly", "capabilities", "subagents"})
         self.assertIn("name: rsi-reviewer\n", header)
-        tool_block = re.search(r"(?m)^tools:\n((?:  - [A-Za-z]+\n)+)", header)
+        self.assertRegex(header, r"(?m)^readonly: true$")
+        self.assertNotIn("tools:", header)
+        cap_block = re.search(r"(?m)^capabilities:\n((?:  - [a-z_]+\n)+)", header)
+        self.assertIsNotNone(cap_block)
+        self.assertEqual(re.findall(r"  - ([a-z_]+)", cap_block[1]), ["read_files", "search_code"])
+        self.assertRegex(header, r"(?m)^subagents: \[\]$")
+        self.assertIn("`.agents/skills/rsi-review/references/reviewer.md`", body)
+
+        compiled_kimi = compile_reviewer("kimi")
+        kimi_header, kimi_body = (
+            compiled_kimi.removeprefix("---\n").split("\n---\n", 1)
+        )
+        kimi_fields = {line.split(":", 1)[0] for line in kimi_header.splitlines() if not line.startswith(" ")}
+        self.assertEqual(kimi_fields, {"name", "description", "tools", "disallowedTools", "subagents"})
+        tool_block = re.search(r"(?m)^tools:\n((?:  - [A-Za-z]+\n)+)", kimi_header)
         self.assertIsNotNone(tool_block)
         self.assertEqual(re.findall(r"  - (\w+)", tool_block[1]), ["Read", "Grep", "Glob"])
-        deny_block = re.search(r"(?m)^disallowedTools:\n((?:  - [A-Za-z]+\n)+)", header)
+        deny_block = re.search(r"(?m)^disallowedTools:\n((?:  - [A-Za-z]+\n)+)", kimi_header)
         self.assertIsNotNone(deny_block)
         self.assertTrue({"Bash", "Edit", "Write", "Agent", "Skill"}.issubset(
             set(re.findall(r"  - (\w+)", deny_block[1]))))
-        self.assertRegex(header, r"(?m)^subagents: \[\]$")
-        self.assertIn("`.agents/skills/rsi-review/references/reviewer.md`", body)
+        self.assertRegex(kimi_header, r"(?m)^subagents: \[\]$")
+        self.assertIn("`.agents/skills/rsi-review/references/reviewer.md`", kimi_body)
 
     def test_fresh_install_has_all_nine_entrypoints_and_direct_dependencies(self):
         root = self.target()

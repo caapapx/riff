@@ -19,7 +19,7 @@ def run(args):
     if args.command == 'lock':
         return lock()
     if args.command == 'install':
-        return install(args.target, args.apply, args.migrate_legacy)
+        return install(args.target, args.apply, args.migrate_legacy, host=args.host)
     if args.command == 'package':
         return package(args.host, args.output)
     if args.command == 'review-metrics':
@@ -75,6 +75,7 @@ def main():
     installer.add_argument('--target', required=True)
     installer.add_argument('--apply', action='store_true')
     installer.add_argument('--migrate-legacy', action='store_true', help='archive known legacy entry points')
+    installer.add_argument('--host', choices=('neutral', 'antigravity', 'claude', 'codex', 'kimi'), default='neutral', help='project host-adapted reviewer definition')
     artifact = sub.add_parser('package', help='build a local harness plugin directory')
     artifact.add_argument('--host', choices=('claude', 'codex'), required=True)
     artifact.add_argument('--output', required=True)
@@ -91,6 +92,8 @@ def main():
     sub.add_parser('ratchet', help='run behavioral keep/revert ratchet and export trace packs')
     sub.add_parser('memory', help='retain, recall, compile, and prune compound RSI lessons')
     sub.add_parser('inbox', help='manage human approval cards in the SQLite approval inbox')
+    sub.add_parser('profile', help='manage self-learning RSI delivery profiles and human-gated promotion proposals')
+    sub.add_parser('github-replay', help='run offline anti-leakage GitHub PR/commit replay extraction and Pareto evaluation')
     argv = sys.argv[1:]
     passthrough_cmds = {
         'watch': 'runtime/watch.mts',
@@ -100,6 +103,8 @@ def main():
         'ratchet': 'runtime/ratchet.mts',
         'memory': 'runtime/memory.mts',
         'inbox': 'runtime/inbox.mts',
+        'profile': 'runtime/delivery-profile.mts',
+        'github-replay': 'runtime/github-replay.mts',
     }
     pass_target = None
     pass_argv = None

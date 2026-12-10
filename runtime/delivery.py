@@ -17,6 +17,56 @@ Effect = Literal['probe_only', 'isolated_write']
 Status = Literal['succeeded', 'failed', 'unknown']
 IDENTIFIER = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}')
 
+ENVIRONMENT_ROLES: tuple[str, ...] = ('local', 'dev_canary', 'staging', 'prod')
+SAFE_PLAN_ENVIRONMENTS: tuple[str, ...] = ('isolated', 'local', 'dev_canary')
+DELIVERY_TOPOLOGY_LADDER: tuple[str, ...] = (
+    'prepare',
+    'local_commit',
+    'verify_ci',
+    'canary_or_preview',
+    'publish_pr',
+    'merge_or_release',
+)
+CHANGE_KINDS: tuple[str, ...] = (
+    'fix',
+    'hotfix',
+    'feature',
+    'refactor',
+    'schema_api',
+    'security_auth',
+    'perf',
+    'deps_ci',
+    'docs_test',
+)
+REVERSIBILITY_LEVELS: tuple[str, ...] = (
+    'git_revert_only',
+    'config_toggle',
+    'stateful_migration',
+    'irreversible',
+)
+HARD_REDLINES: tuple[str, ...] = (
+    'prod_release',
+    'destructive_migration',
+    'acl_bypass',
+    'foreign_dirty_write',
+    'failing_test_bypass',
+)
+ENV_UNREACHABLE_REASONS: frozenset[str] = frozenset({
+    'env_unreachable',
+    'channel_unavailable',
+    'network_unreachable',
+    'host_unreachable',
+    'ssh_unreachable',
+    'offline',
+})
+ENV_UNREACHABLE_PREFIXES: tuple[str, ...] = (
+    'env_unreachable:',
+    'channel_unavailable:',
+    'network_unreachable:',
+    'host_unreachable:',
+    'ssh_unreachable:',
+)
+
 
 def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
@@ -24,6 +74,83 @@ def digest(value: str) -> str:
 
 def identifier(value: str) -> bool:
     return isinstance(value, str) and bool(IDENTIFIER.fullmatch(value))
+
+
+def ladder_allows(max_action: str, action: str) -> bool:
+    if max_action not in DELIVERY_TOPOLOGY_LADDER or action not in DELIVERY_TOPOLOGY_LADDER:
+        return False
+    return DELIVERY_TOPOLOGY_LADDER.index(action) <= DELIVERY_TOPOLOGY_LADDER.index(max_action)
+
+
+def detect_hard_redlines(
+    *,
+    environment: str | None = None,
+    reversibility: str | None = None,
+    change_kind: str | None = None,
+    action: str | None = None,
+    destructive_migration: bool = False,
+    acl_bypass_requested: bool = False,
+    touches_foreign_dirty_files: bool = False,
+    failing_required_checks: bool = False,
+) -> tuple[str, ...]:
+    hits: list[str] = []
+
+    def add(line: str) -> None:
+        if line not in hits:
+            hits.append(line)
+
+    if environment == 'prod' or action == 'merge_or_release':
+        add('prod_release')
+    if reversibility == 'irreversible' or destructive_migration:
+        add('destructive_migration')
+    if change_kind == 'security_auth' or acl_bypass_requested:
+        add('acl_bypass')
+    if touches_foreign_dirty_files:
+        add('foreign_dirty_write')
+    if failing_required_checks:
+        add('failing_test_bypass')
+    return tuple(hits)
+
+
+@dataclass(frozen=True)
+class ReadinessClassification:
+    category: str
+    reason: str | None
+    is_code_failure: bool
+    can_degrade_offline: bool
+    degraded_action: str | None = None
+
+
+def classify_readiness_blocker(
+    reason: str | None,
+    *,
+    requested_action: str | None = None,
+) -> ReadinessClassification:
+    if requested_action is not None and requested_action not in DELIVERY_TOPOLOGY_LADDER:
+        raise ValueError(f'Invalid requested_action: {requested_action}')
+    if reason is None or not reason.strip():
+        return ReadinessClassification('ready', None, is_code_failure=False, can_degrade_offline=False)
+    normalized = reason.strip().lower()
+    if normalized in ENV_UNREACHABLE_REASONS or normalized.startswith(ENV_UNREACHABLE_PREFIXES):
+        degraded = 'prepare' if requested_action == 'prepare' else 'local_commit'
+        return ReadinessClassification(
+            'env_unreachable',
+            reason,
+            is_code_failure=False,
+            can_degrade_offline=True,
+            degraded_action=degraded,
+        )
+    if normalized in ('grant_required', 'grant_changed', 'operation_unavailable', 'readiness_unavailable'):
+        return ReadinessClassification(normalized, reason, is_code_failure=False, can_degrade_offline=False)
+    if normalized.startswith('dependency:'):
+        return ReadinessClassification('dependency', reason, is_code_failure=False, can_degrade_offline=False)
+    if normalized.startswith('wait-for-definite-failure:'):
+        return ReadinessClassification('wait_for_definite_failure', reason, is_code_failure=False, can_degrade_offline=False)
+    if normalized.startswith('outcome-unresolved:'):
+        return ReadinessClassification('outcome_unresolved', reason, is_code_failure=False, can_degrade_offline=False)
+    if normalized.startswith('candidate-failed:'):
+        return ReadinessClassification('candidate_failed', reason, is_code_failure=True, can_degrade_offline=False)
+    return ReadinessClassification('blocked', reason, is_code_failure=False, can_degrade_offline=False)
 
 
 @dataclass(frozen=True)
@@ -46,8 +173,8 @@ class Plan:
     def __post_init__(self):
         if not identifier(self.project) or not re.fullmatch(r'[0-9a-f]{40}', self.candidate):
             raise ValueError('Expected a project identifier and full candidate Git SHA')
-        if self.environment != 'isolated' or not self.steps:
-            raise ValueError('Only nonempty isolated delivery plans are supported')
+        if self.environment not in SAFE_PLAN_ENVIRONMENTS or not self.steps:
+            raise ValueError('Only nonempty delivery plans for safe abstract environment roles are supported')
         if self.rollback_candidate is not None and (
             self.rollback_candidate == self.candidate or not re.fullmatch(r'[0-9a-f]{40}', self.rollback_candidate)
         ):
@@ -116,6 +243,137 @@ class Grant:
             bool(self.ref.strip()) and not self.revoked and self.run_id == request.run_id
             and self.environment == request.environment and request.step.id in self.steps
             and self.starts_at <= now < self.expires_at
+        )
+
+
+@dataclass(frozen=True)
+class WindowVerdict:
+    allowed: bool
+    reasons: tuple[str, ...] = ()
+    redlines: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class DeliveryWindow:
+    ref: str
+    project: str
+    environment: str
+    change_kinds: frozenset[str]
+    reversibility_levels: frozenset[str]
+    max_action: str
+    starts_at: datetime
+    expires_at: datetime
+    revoked: bool = False
+    candidate: str | None = None
+
+    def __post_init__(self):
+        if not isinstance(self.ref, str) or not self.ref.strip():
+            raise ValueError('DeliveryWindow requires a non-empty ref')
+        if not identifier(self.project):
+            raise ValueError('DeliveryWindow requires a valid project identifier')
+        if self.environment not in SAFE_PLAN_ENVIRONMENTS:
+            raise ValueError(f'Unsupported DeliveryWindow environment role: {self.environment}')
+        if not self.change_kinds or not set(self.change_kinds).issubset(CHANGE_KINDS):
+            raise ValueError('DeliveryWindow change_kinds must be a nonempty subset of CHANGE_KINDS')
+        if not self.reversibility_levels or not set(self.reversibility_levels).issubset(REVERSIBILITY_LEVELS):
+            raise ValueError('DeliveryWindow reversibility_levels must be a nonempty subset of REVERSIBILITY_LEVELS')
+        if self.max_action not in DELIVERY_TOPOLOGY_LADDER:
+            raise ValueError(f'Invalid DeliveryWindow max_action: {self.max_action}')
+        if self.expires_at <= self.starts_at:
+            raise ValueError('DeliveryWindow expires_at must follow starts_at')
+        if self.candidate is not None and not re.fullmatch(r'[0-9a-f]{40}', self.candidate):
+            raise ValueError('DeliveryWindow candidate must be a full 40-char Git SHA')
+
+    def check(
+        self,
+        *,
+        project: str,
+        environment: str,
+        change_kind: str,
+        reversibility: str,
+        action: str,
+        now: datetime,
+        candidate: str | None = None,
+        destructive_migration: bool = False,
+        acl_bypass_requested: bool = False,
+        touches_foreign_dirty_files: bool = False,
+        failing_required_checks: bool = False,
+    ) -> WindowVerdict:
+        reasons: list[str] = []
+        redlines = detect_hard_redlines(
+            environment=environment,
+            reversibility=reversibility,
+            change_kind=change_kind,
+            action=action,
+            destructive_migration=destructive_migration,
+            acl_bypass_requested=acl_bypass_requested,
+            touches_foreign_dirty_files=touches_foreign_dirty_files,
+            failing_required_checks=failing_required_checks,
+        )
+        for line in redlines:
+            reasons.append(f'redline:{line}')
+        if self.revoked:
+            reasons.append('window_revoked')
+        if not (self.starts_at <= now < self.expires_at):
+            reasons.append('window_expired_or_not_started')
+        if project != self.project:
+            reasons.append('project_mismatch')
+        if environment != self.environment:
+            reasons.append('environment_mismatch')
+        if self.candidate is not None and candidate != self.candidate:
+            reasons.append('candidate_mismatch')
+        if change_kind not in CHANGE_KINDS:
+            reasons.append('invalid_change_kind')
+        elif change_kind not in self.change_kinds:
+            reasons.append('change_kind_not_authorized')
+        if reversibility not in REVERSIBILITY_LEVELS:
+            reasons.append('invalid_reversibility')
+        elif reversibility not in self.reversibility_levels:
+            reasons.append('reversibility_not_authorized')
+        if action not in DELIVERY_TOPOLOGY_LADDER:
+            reasons.append('invalid_action')
+        elif not ladder_allows(self.max_action, action):
+            reasons.append('action_exceeds_window_ladder')
+        return WindowVerdict(allowed=not reasons, reasons=tuple(reasons), redlines=redlines)
+
+    def allows(
+        self,
+        *,
+        project: str,
+        environment: str,
+        change_kind: str,
+        reversibility: str,
+        action: str,
+        now: datetime,
+        candidate: str | None = None,
+        destructive_migration: bool = False,
+        acl_bypass_requested: bool = False,
+        touches_foreign_dirty_files: bool = False,
+        failing_required_checks: bool = False,
+    ) -> bool:
+        return self.check(
+            project=project,
+            environment=environment,
+            change_kind=change_kind,
+            reversibility=reversibility,
+            action=action,
+            now=now,
+            candidate=candidate,
+            destructive_migration=destructive_migration,
+            acl_bypass_requested=acl_bypass_requested,
+            touches_foreign_dirty_files=touches_foreign_dirty_files,
+            failing_required_checks=failing_required_checks,
+        ).allowed
+
+    def to_grant(self, run_id: str, steps: frozenset[str]) -> Grant:
+        return Grant(
+            self.ref,
+            run_id,
+            self.environment,
+            steps,
+            self.starts_at,
+            self.expires_at,
+            revoked=self.revoked,
         )
 
 
