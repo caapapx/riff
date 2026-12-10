@@ -46,7 +46,16 @@ export const DRIVER_ADAPTER_PRESETS: Record<DriverAdapterKind, DriverAdapterPres
   claude: {
     kind: 'claude',
     binary: 'claude',
-    defaultArgs: ['-p', '--model', DEFAULT_CLAUDE_MODEL, '--output-format', 'json', '--permission-mode', 'acceptEdits'],
+    defaultArgs: [
+      '-p',
+      '--model',
+      DEFAULT_CLAUDE_MODEL,
+      '--output-format',
+      'json',
+      '--permission-mode',
+      'acceptEdits',
+      '--strict-mcp-config',
+    ],
     promptTransport: 'stdin',
     description: 'Anthropic Claude Code CLI non-interactive print mode via stdin',
   },
@@ -1157,7 +1166,16 @@ export class CliWorktreeDriver implements ExecutionDriver {
     if (this.#options.args) {
       rawArgs = [...this.#options.args]
     } else if (this.adapter === 'claude') {
-      rawArgs = ['-p', '--model', model!, '--output-format', 'json', '--permission-mode', 'acceptEdits']
+      rawArgs = [
+        '-p',
+        '--model',
+        model!,
+        '--output-format',
+        'json',
+        '--permission-mode',
+        'acceptEdits',
+        '--strict-mcp-config',
+      ]
     } else {
       rawArgs = [...preset.defaultArgs]
     }

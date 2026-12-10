@@ -571,6 +571,7 @@ test('Claude adapter preset, model resolution, --resume args, --no-sandbox, and 
       'json',
       '--permission-mode',
       'acceptEdits',
+      '--strict-mcp-config',
     ])
     assert.equal(resolveClaudeModel(undefined, { RSI_CLAUDE_MODEL: 'custom/spark' }), 'custom/spark')
     assert.equal(resolveClaudeModel('explicit/model', { RSI_CLAUDE_MODEL: 'custom/spark' }), 'explicit/model')
@@ -639,6 +640,7 @@ test('Claude adapter preset, model resolution, --resume args, --no-sandbox, and 
       'json',
       '--permission-mode',
       'acceptEdits',
+      '--strict-mcp-config',
       '--resume',
       'sess-prev-99',
     ])
