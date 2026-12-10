@@ -119,6 +119,30 @@ node runtime/riff-mark.mts svg > assets/logo.svg
 
 </details>
 
+<details>
+<summary><strong>论文参考与技术基础</strong></summary>
+<br/>
+
+### 相关论文
+
+以下研究启发了 `riff` 的模块设计（仅标明对应关系，不声称为论文原样复现）：
+
+- [Darwin Gödel Machine: Open-Ended Evolution of Self-Improving Agents](https://arxiv.org/abs/2505.22954) · 在沙箱中迭代修改代码并用实证基准筛选分支，启发了 `driver`、`ratchet` 棘轮与 `Best-of-K` 选优。
+- [A Self-Improving Coding Agent](https://arxiv.org/abs/2504.15228) · 不改模型权重，通过迭代优化脚手架与工具提升编码能力，启发了程序性 Skill Patch 演进路径。
+- [Reflexion: Language Agents with Verbal Reinforcement Learning](https://arxiv.org/abs/2303.11366) · 以持久化语言反思而非微调权重实现跨回合改进，对应 `memory.mts` 的程序性与语义品味双层记忆。
+- [SWE-bench: Can Language Models Resolve Real-World GitHub Issues?](https://arxiv.org/abs/2310.06770) · 基于真实 Git 隔离环境与确定性测试集评估补丁，对应 `driver.mts` worktree 与 `github-replay.mts` 离线回放。
+- [Magentic-One: A Generalist Multi-Agent System for Solving Complex Tasks](https://arxiv.org/abs/2411.04468) · 任务/进度台账与卡死检测，对应 `TaskPacket`、`DispatchAuthority` 与 `SleepPollTracker`。
+- [Why Do Multi-Agent LLM Systems Fail?](https://arxiv.org/abs/2503.13657) · 将验证失效单列为独立失败类别，呼应 `audit.mts`、`ImmutableLockGuard` 与 `judge.mts` 的代码确定性判决。
+- [τ-bench: A Benchmark for Tool-Agent-User Interaction in Real-World Domains](https://arxiv.org/abs/2406.12045) · 提出 `pass^k` 重复可靠性度量，作为 `eval.mts` 最高证据档（`L5`）的概念来源。
+
+### 规范与底层原语
+
+- [AGENTS.md](https://agents.md/) · Skill 优先读取的受管项目规则入口。
+- [Agent Skills 规范](https://agentskills.io/specification) · 内置 12 个 Skill 所采用的宿主中立 `SKILL.md` 格式。
+- [git worktree](https://git-scm.com/docs/git-worktree)、[SQLite FTS5 / WAL](https://sqlite.org/fts5.html) 与 [macOS `sandbox-exec` Seatbelt](https://www.manpagez.com/man/1/sandbox-exec/) · 本地隔离与持久化底座。
+
+</details>
+
 <br/>
 
 <p align="center">

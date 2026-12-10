@@ -119,6 +119,30 @@ node runtime/riff-mark.mts svg > assets/logo.svg
 
 </details>
 
+<details>
+<summary><strong>References &amp; prior art</strong></summary>
+<br/>
+
+### Papers
+
+Ideas that inform the design of `riff` (not claimed as literal reproductions):
+
+- [Darwin Gödel Machine: Open-Ended Evolution of Self-Improving Agents](https://arxiv.org/abs/2505.22954) · Sandboxed code self-modification evaluated empirically against benchmarks; informs `driver`, `ratchet`, and `Best-of-K` selection.
+- [A Self-Improving Coding Agent](https://arxiv.org/abs/2504.15228) · Improving coding performance by iterating on scaffolding and tools rather than weights; informs procedural skill patches.
+- [Reflexion: Language Agents with Verbal Reinforcement Learning](https://arxiv.org/abs/2303.11366) · Persisting structured verbal feedback across episodes without fine-tuning; informs `memory.mts` (`procedural` and `semantic_taste` layers).
+- [SWE-bench: Can Language Models Resolve Real-World GitHub Issues?](https://arxiv.org/abs/2310.06770) · Evaluating patches in isolated Git repositories with deterministic test suites; informs `driver.mts` worktrees and `github-replay.mts`.
+- [Magentic-One: A Generalist Multi-Agent System for Solving Complex Tasks](https://arxiv.org/abs/2411.04468) · Task/progress ledger and stall detection; informs `TaskPacket`, `DispatchAuthority`, and `SleepPollTracker`.
+- [Why Do Multi-Agent LLM Systems Fail?](https://arxiv.org/abs/2503.13657) · Treats task verification failure as a distinct failure class; aligns with `audit.mts`, `ImmutableLockGuard`, and code-enforced verdicts in `judge.mts`.
+- [τ-bench: A Benchmark for Tool-Agent-User Interaction in Real-World Domains](https://arxiv.org/abs/2406.12045) · Source of the `pass^k` reliability concept used as the top evidence tier (`L5`) in `eval.mts`.
+
+### Standards & primitives
+
+- [AGENTS.md](https://agents.md/) · Managed project rules read first by skills.
+- [Agent Skills specification](https://agentskills.io/specification) · Neutral `SKILL.md` format for all 12 bundled skills.
+- [git worktree](https://git-scm.com/docs/git-worktree), [SQLite FTS5 / WAL](https://sqlite.org/fts5.html), and [macOS `sandbox-exec` Seatbelt](https://www.manpagez.com/man/1/sandbox-exec/) · Local isolation and storage primitives.
+
+</details>
+
 <br/>
 
 <p align="center">
