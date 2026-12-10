@@ -27,10 +27,9 @@ test('riff mark keeps the four notched bars on the 28-cell grid', () => {
   assert.equal(keys.size, pixels.length, 'bars must not overlap')
 })
 
-test('jazz contour is staggered and phrases mix chords, syncopation, and inertia', () => {
+test('ascending bars play improvised phrases with chords, syncopation, and inertia', () => {
   const bottoms = RIFF_BARS.map(b => b.bottom)
-  const isMonotonic = bottoms.every((v, i) => i === 0 || v <= bottoms[i - 1])
-  assert.equal(isMonotonic, false, 'bar heights should be staggered, not a monotonic staircase')
+  assert.deepEqual(bottoms, [21, 19, 17, 15], 'bar heights ascend from left to right')
   assert.ok(RIFF_PHRASES.length >= 3, 'multiple jazz phrases available for improvisation')
   let chordSteps = 0
   for (let s = 0; s < RIFF_STEPS; s++) {

@@ -37,8 +37,8 @@ export const RIFF_BAR_SHAPE: ReadonlyArray<readonly [number, number]> = [
 
 export type RiffBar = { x: number; bottom: number; accent: boolean }
 
-/** Staggered jazz contour: mid (20), high (16), low bass (22), brass peak (15). */
-const BAR_BOTTOMS = [20, 16, 22, 15] as const
+/** Ascending four-bar contour from low to high, brass accent on the fourth. */
+const BAR_BOTTOMS = [21, 19, 17, 15] as const
 
 export const RIFF_BARS: readonly RiffBar[] = BAR_BOTTOMS.map((bottom, i) => ({
   x: 3 + i * 6,
