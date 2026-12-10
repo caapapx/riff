@@ -339,7 +339,8 @@ test('SharedBlackboard bounded grants enforce hard forbiddenTargets and CLI roun
   try {
     const dbPath = join(dir, '.git', 'rsi-blackboard.sqlite3')
     const bb = new SharedBlackboard(dbPath)
-    const now = Date.parse('2026-12-09T12:00:00Z')
+    const now = Date.now() - 5 * 60_000
+    const grantedAtIso = new Date(now).toISOString()
     bb.postEntry({
       topic: 'arch-invariants',
       kind: 'invariant',
@@ -353,7 +354,7 @@ test('SharedBlackboard bounded grants enforce hard forbiddenTargets and CLI roun
       stopConditions: ['3 consecutive test failures'],
       grantedBy: 'fixture-owner',
       ttlMinutes: 60,
-      grantedAtIso: '2026-12-09T12:00:00Z',
+      grantedAtIso,
     })
     assert.equal(grant.status, 'active')
     assert.equal(bb.summary().invariantCount, 1)

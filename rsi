@@ -87,8 +87,20 @@ def main():
     sub.add_parser('watch', help='out-of-band CLI TUI observability for agent sessions')
     sub.add_parser('audit', help='inspect prompts, skills, and harness code for un-hobbling anti-patterns')
     sub.add_parser('blackboard', help='read or write the shared SQLite coordination blackboard')
+    sub.add_parser('run', help='execute tasks in isolated git worktrees via CLI adapters')
+    sub.add_parser('ratchet', help='run behavioral keep/revert ratchet and export trace packs')
+    sub.add_parser('memory', help='retain, recall, compile, and prune compound RSI lessons')
+    sub.add_parser('inbox', help='manage human approval cards in the SQLite approval inbox')
     argv = sys.argv[1:]
-    passthrough_cmds = {'watch': 'runtime/watch.mts', 'audit': 'runtime/audit.mts', 'blackboard': 'runtime/blackboard.mts'}
+    passthrough_cmds = {
+        'watch': 'runtime/watch.mts',
+        'audit': 'runtime/audit.mts',
+        'blackboard': 'runtime/blackboard.mts',
+        'run': 'runtime/driver.mts',
+        'ratchet': 'runtime/ratchet.mts',
+        'memory': 'runtime/memory.mts',
+        'inbox': 'runtime/inbox.mts',
+    }
     pass_target = None
     pass_argv = None
     if argv and argv[0] in passthrough_cmds:

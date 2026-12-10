@@ -1,6 +1,14 @@
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import {
+  ApprovalInbox,
+  isInboxCardKind,
+  isInboxCardStatus,
+  isInboxDecision,
+  resolveInboxPath,
+} from './inbox.mts'
+import type { InboxCardInput, InboxCardKind, InboxCardStatus } from './inbox.mts'
 import type { DailyTrendSummary } from './watch-daily.mts'
 import type { MultiHostScanResult } from './watch-hosts.mts'
 import type { MagpieTelemetrySnapshot } from './watch-magpie.mts'
@@ -43,6 +51,8 @@ export type WebStatePayload = {
 export type WatchWebServerOptions = {
   host?: string
   port?: number
+  inboxDbPath?: string
+  inbox?: ApprovalInbox
   getState: () => WebStatePayload
   onAction: (req: WebActionRequest) => Promise<{ ok: boolean; notice?: string; error?: string }> | { ok: boolean; notice?: string; error?: string }
 }
@@ -53,6 +63,7 @@ export type WatchWebServerHandle = {
   readonly port: number
   readonly url: string
   broadcast: () => void
+  broadcastInbox: () => void
   close: () => Promise<void>
 }
 
@@ -1290,6 +1301,88 @@ dialog#inspector[open]:where(:not([data-closing]))::backdrop {
 .table-lite { width: 100%; border-collapse: collapse; font-size: 12px; }
 .table-lite th, .table-lite td { text-align: left; padding: 7px 8px; border-bottom: 0.5px solid var(--sep); }
 .table-lite th { color: var(--label-3); font-weight: 500; white-space: nowrap; }
+
+/* ── Approval Inbox View ───────────────────────────────────────────────── */
+.inbox-split {
+  display: grid;
+  grid-template-columns: minmax(220px, 0.92fr) minmax(0, 1.38fr);
+  gap: 11px;
+  align-items: start;
+}
+@media (max-width: 1180px) {
+  .inbox-split { grid-template-columns: 1fr; }
+}
+.inbox-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.inbox-row {
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--card-bg);
+  box-shadow: var(--rim-card);
+  cursor: pointer;
+  transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+.inbox-row:hover {
+  background: var(--card-hover);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 244, 224, 0.20);
+}
+.inbox-row.selected {
+  background: rgba(255, 255, 255, 0.065);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28);
+}
+.inbox-pre {
+  margin: 6px 0 0;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.56);
+  box-shadow: var(--rim-card);
+  color: var(--champagne);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.48;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 210px;
+  overflow-y: auto;
+}
+.inbox-textarea {
+  width: 100%;
+  min-height: 66px;
+  resize: vertical;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: none;
+  background: rgba(0, 0, 0, 0.52);
+  box-shadow: var(--rim-card);
+  color: var(--label-1);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  box-sizing: border-box;
+}
+.inbox-textarea::placeholder { color: var(--label-3); }
+.inbox-textarea:focus {
+  outline: none;
+  box-shadow: inset 0 0 0 1px rgba(232, 190, 130, 0.48);
+}
+.inbox-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 9px;
+}
+.btn-approve {
+  background: rgba(48, 209, 88, 0.16);
+  color: var(--green);
+  box-shadow: inset 0 0 0 0.5px rgba(48, 209, 88, 0.42);
+}
+.btn-approve:hover {
+  background: rgba(48, 209, 88, 0.26);
+  color: #b7ffd0;
+}
 </style>
 </head>
 <body>
@@ -1312,6 +1405,7 @@ dialog#inspector[open]:where(:not([data-closing]))::backdrop {
       <button class="nav-tab" role="tab" data-view="ops" aria-selected="true" id="tab-ops">01 控台</button>
       <button class="nav-tab" role="tab" data-view="cost" aria-selected="false" id="tab-cost">02 成本</button>
       <button class="nav-tab" role="tab" data-view="retro" aria-selected="false" id="tab-retro">03 复盘</button>
+      <button class="nav-tab" role="tab" data-view="inbox" aria-selected="false" id="tab-inbox"><span id="tab-inbox-label">04 收件箱</span><span class="badge badge-orange mono" id="inbox-tab-badge" style="display:none;margin-left:5px">0</span></button>
     </nav>
 
     <div class="top-telemetry">
@@ -1327,7 +1421,7 @@ dialog#inspector[open]:where(:not([data-closing]))::backdrop {
   <div class="status-strip">
     <div class="banner-line ok" id="action-banner">● 正在连接实时观测流…</div>
     <div style="display:flex;align-items:center;gap:10px">
-      <span class="hotkey-hint" id="hotkey-hint">1-3 视图 · / 搜索 · ↑↓ 会话 · R 刷新</span>
+      <span class="hotkey-hint" id="hotkey-hint">1-4 视图 · / 搜索 · ↑↓ 会话 · R 刷新</span>
       <div class="banner-line mono" id="status-notice" style="display:none"></div>
     </div>
   </div>
@@ -1425,6 +1519,10 @@ dialog#inspector[open]:where(:not([data-closing]))::backdrop {
     lastDelta: { tok: 0, cost: 0, atMs: 0 },
     fleetOrder: [],
     replayDragging: false,
+    inbox: { counts: { total: 0, pending: 0, approved: 0, rejected: 0, rework: 0 }, cards: [] },
+    inboxFilter: 'all',
+    selectedInboxId: null,
+    inboxDrafts: {},
   };
 
   const telemetryPackets = [];
@@ -1833,6 +1931,56 @@ dialog#inspector[open]:where(:not([data-closing]))::backdrop {
     }
   }
 
+  function ingestInbox(payload) {
+    if (!payload || !Array.isArray(payload.cards)) return;
+    state.inbox = {
+      counts: payload.counts || { total: payload.cards.length, pending: payload.cards.filter((c) => c.status === 'pending').length, approved: 0, rejected: 0, rework: 0 },
+      cards: payload.cards,
+    };
+    renderInboxBadge();
+    if (state.view === 'inbox') renderCenter();
+  }
+
+  async function fetchInbox() {
+    try {
+      const res = await fetch('/api/inbox', { cache: 'no-store' });
+      if (!res.ok) return;
+      ingestInbox(await res.json());
+    } catch {}
+  }
+
+  async function decideInbox(id, decision, annotation, btnEl) {
+    if (btnEl) btnEl.classList.add('is-loading');
+    try {
+      const res = await fetch('/api/inbox/decide', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id, decision, annotation }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        showToast('✕ ' + (json.error || 'Decision failed'));
+        return;
+      }
+      delete state.inboxDrafts[id];
+      showToast('✓ ' + decision.toUpperCase() + ' · ' + id);
+      await fetchInbox();
+    } catch (err) {
+      console.error('inbox decide failed', err);
+      showToast(t('✕ 审批提交失败', '✕ Failed to submit decision'));
+    } finally {
+      if (btnEl) btnEl.classList.remove('is-loading');
+    }
+  }
+
+  function renderInboxBadge() {
+    const badge = document.getElementById('inbox-tab-badge');
+    if (!badge) return;
+    const pending = Number(state.inbox?.counts?.pending || 0);
+    badge.textContent = String(pending);
+    badge.style.display = pending > 0 ? 'inline-flex' : 'none';
+  }
+
   function ingestState(nextData) {
     const prev = state.prevMetrics;
     const snap = nextData?.snapshot;
@@ -1952,6 +2100,7 @@ dialog#inspector[open]:where(:not([data-closing]))::backdrop {
     if (ev.key === '1') switchView('ops');
     else if (ev.key === '2') switchView('cost');
     else if (ev.key === '3') switchView('retro');
+    else if (ev.key === '4') switchView('inbox');
     else if (ev.key === '/') {
       ev.preventDefault();
       document.getElementById('fleet-search')?.focus();
@@ -1995,6 +2144,9 @@ dialog#inspector[open]:where(:not([data-closing]))::backdrop {
     document.getElementById('tab-ops').textContent = t('01 控台', '01 OPS');
     document.getElementById('tab-cost').textContent = t('02 成本', '02 COST');
     document.getElementById('tab-retro').textContent = t('03 复盘', '03 RETRO');
+    const inboxLbl = document.getElementById('tab-inbox-label');
+    if (inboxLbl) inboxLbl.textContent = t('04 收件箱', '04 INBOX');
+    renderInboxBadge();
 
     const hc = healthColor(score);
     const mpUsage = d.magpie?.usage24h;
@@ -2017,7 +2169,7 @@ dialog#inspector[open]:where(:not([data-closing]))::backdrop {
     const hasTtft = Boolean(hasCost && mpUsage.avgTtftMs > 0);
     setCh('ch-ttft-sep', '·', hasTtft);
     setCh('ch-ttft', hasTtft ? 'TTFT ' + (mpUsage.avgTtftMs >= 1000 ? (mpUsage.avgTtftMs / 1000).toFixed(1) + 's' : mpUsage.avgTtftMs + 'ms') : '', hasTtft, true);
-    document.getElementById('hotkey-hint').textContent = t('1-3 视图 · / 搜索 · ↑↓ 会话 · R 刷新', '1-3 Views · / Search · ↑↓ Fleet · R Refresh');
+    document.getElementById('hotkey-hint').textContent = t('1-4 视图 · / 搜索 · ↑↓ 会话 · R 刷新', '1-4 Views · / Search · ↑↓ Fleet · R Refresh');
 
     const winLabel = d.ui.windowScope === 'current_task' ? t('W:本任务', 'W:TASK') : d.ui.windowScope === 'last_30m' ? t('W:30m', 'W:30M') : t('W:全量', 'W:ALL');
     document.getElementById('btn-window').textContent = winLabel;
@@ -2375,6 +2527,154 @@ dialog#inspector[open]:where(:not([data-closing]))::backdrop {
       body.scrollTop = prevScroll;
       document.getElementById('btn-retro-deep')?.addEventListener('click', () => sendAction('trigger_deep'));
       document.getElementById('btn-retro-exp')?.addEventListener('click', () => sendAction('export_retro'));
+      return;
+    }
+
+    if (state.view === 'inbox') {
+      heading.textContent = t('04 异步审批收件箱', '04 ASYNC APPROVAL INBOX');
+      const allCards = state.inbox?.cards || [];
+      const counts = state.inbox?.counts || { total: allCards.length, pending: 0, approved: 0, rejected: 0, rework: 0 };
+      const filtered = state.inboxFilter === 'all' ? allCards : allCards.filter((c) => c.status === state.inboxFilter);
+      if (filtered.length > 0 && (!state.selectedInboxId || !filtered.some((c) => c.id === state.selectedInboxId))) {
+        state.selectedInboxId = filtered[0].id;
+      }
+      const selected = filtered.find((c) => c.id === state.selectedInboxId) || null;
+      const inboxKey = JSON.stringify([lang(), state.inboxFilter, state.selectedInboxId, counts, filtered]);
+      if (body.dataset.viewKey === 'inbox|' + inboxKey) return;
+      body.dataset.viewKey = 'inbox|' + inboxKey;
+      body.dataset.opsKey = '';
+
+      const statusBadgeCls = (st) => st === 'approved' ? 'badge-green' : st === 'rejected' ? 'badge-red' : st === 'rework' ? 'badge-warm' : 'badge-orange';
+      const fmtMetrics = (raw) => {
+        if (!raw) return '';
+        try { return JSON.stringify(JSON.parse(raw), null, 2); } catch { return String(raw); }
+      };
+      const draftVal = selected ? (state.inboxDrafts[selected.id] ?? selected.annotation ?? '') : '';
+
+      const filterBar =
+        '<div class="card" style="padding:9px 12px"><div class="kv-row" style="flex-wrap:wrap">' +
+        '<div class="filter-row">' +
+        [
+          ['all', t('全部', 'ALL'), counts.total],
+          ['pending', t('待审批', 'PENDING'), counts.pending],
+          ['approved', t('已批准', 'APPROVED'), counts.approved],
+          ['rejected', t('已拒绝', 'REJECTED'), counts.rejected],
+          ['rework', t('需返工', 'REWORK'), counts.rework],
+        ].map(([k, lbl, cnt]) =>
+          '<button class="filter-pill" data-inbox-filter="' + k + '" aria-pressed="' + (state.inboxFilter === k) + '" type="button">' + esc(lbl) + ' ' + cnt + '</button>'
+        ).join('') +
+        '</div>' +
+        '<button class="btn mono" id="btn-inbox-refresh" type="button">' + esc(t('↻ 刷新收件箱', '↻ Refresh Inbox')) + '</button>' +
+        '</div></div>';
+
+      if (filtered.length === 0) {
+        body.innerHTML = filterBar +
+          '<div class="card"><div style="color:var(--label-2)">' +
+          esc(t('当前筛选条件下暂无待审批决策卡片。可通过 POST /api/inbox 或 CLI "node runtime/inbox.mts add" 投递卡片。', 'No decision cards for this filter. Enqueue via POST /api/inbox or "node runtime/inbox.mts add".')) +
+          '</div></div>';
+      } else {
+        const listHtml = '<div class="inbox-list">' +
+          filtered.map((c) => {
+            const isSel = selected && c.id === selected.id;
+            return '<div class="inbox-row' + (isSel ? ' selected' : '') + '" data-inbox-id="' + esc(c.id) + '">' +
+              '<div class="kv-row"><strong style="font-size:12px;color:var(--label-1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(c.title) + '</strong>' +
+              '<span class="badge ' + statusBadgeCls(c.status) + ' mono">' + esc(c.status) + '</span></div>' +
+              '<div style="display:flex;gap:6px;align-items:center;margin-top:5px;flex-wrap:wrap">' +
+              '<span class="badge mono">' + esc(c.kind) + '</span>' +
+              (c.candidateSha ? '<span class="mono" style="font-size:10.5px;color:var(--champagne)">' + esc(c.candidateSha.slice(0, 10)) + '</span>' : '') +
+              '<span class="mono" style="font-size:10.5px;color:var(--label-3)">' + esc((c.createdAt || '').slice(11, 19)) + '</span>' +
+              '</div></div>';
+          }).join('') +
+          '</div>';
+
+        const metricsPretty = selected ? fmtMetrics(selected.metricsJson) : '';
+        const detailHtml = selected
+          ? '<div class="card">' +
+            '<div class="kv-row" style="align-items:flex-start"><div>' +
+            '<strong style="font-size:13.5px;color:var(--incandescent)">' + esc(selected.title) + '</strong>' +
+            '<div class="mono" style="font-size:10.5px;color:var(--label-3);margin-top:3px">' +
+            esc(selected.id) + (selected.repo ? ' · ' + esc(selected.repo) : '') + (selected.candidateSha ? ' · ' + esc(selected.candidateSha) : '') +
+            '</div></div>' +
+            '<div style="display:flex;gap:5px;flex-shrink:0"><span class="badge mono">' + esc(selected.kind) + '</span>' +
+            '<span class="badge ' + statusBadgeCls(selected.status) + ' mono">' + esc(selected.status) + '</span></div></div>' +
+
+            (selected.summary
+              ? '<div style="margin-top:10px"><div class="kv-label mono" style="font-size:10.5px">' + esc(t('摘要 SUMMARY', 'SUMMARY')) + '</div>' +
+                '<p style="margin:4px 0 0;color:var(--label-1);line-height:1.5">' + esc(selected.summary) + '</p></div>'
+              : '') +
+
+            (selected.diffExcerpt
+              ? '<div style="margin-top:10px"><div class="kv-label mono" style="font-size:10.5px">' + esc(t('改动片段 DIFF EXCERPT', 'DIFF EXCERPT')) + '</div>' +
+                '<pre class="inbox-pre">' + esc(selected.diffExcerpt) + '</pre></div>'
+              : '') +
+
+            (metricsPretty
+              ? '<div style="margin-top:10px"><div class="kv-label mono" style="font-size:10.5px">' + esc(t('指标 METRICS JSON', 'METRICS JSON')) + '</div>' +
+                '<pre class="inbox-pre">' + esc(metricsPretty) + '</pre></div>'
+              : '') +
+
+            (selected.evidencePaths && selected.evidencePaths.length > 0
+              ? '<div style="margin-top:10px"><div class="kv-label mono" style="font-size:10.5px">' + esc(t('证据路径 EVIDENCE PATHS', 'EVIDENCE PATHS')) + '</div>' +
+                '<div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:5px">' +
+                selected.evidencePaths.map((p) => '<span class="badge mono" style="user-select:text">' + esc(p) + '</span>').join('') +
+                '</div></div>'
+              : '') +
+
+            '<div style="margin-top:12px;padding-top:10px;border-top:0.5px solid var(--sep)">' +
+            '<div class="kv-label mono" style="font-size:10.5px;margin-bottom:5px">' + esc(t('批注与裁决 ANNOTATION & DECISION', 'ANNOTATION & DECISION')) + '</div>' +
+            '<textarea class="inbox-textarea" id="inbox-annotation-input" placeholder="' + esc(t('填写审批批注或返工修改意见…', 'Add review annotation or rework instructions…')) + '">' + esc(draftVal) + '</textarea>' +
+            '<div class="inbox-actions">' +
+            '<button class="btn btn-approve" id="btn-inbox-approve" type="button">' + esc(t('✓ 批准 Approve', '✓ Approve')) + '</button>' +
+            '<button class="btn btn-danger" id="btn-inbox-reject" type="button">' + esc(t('✕ 拒绝 Reject', '✕ Reject')) + '</button>' +
+            '<button class="btn" id="btn-inbox-rework" type="button">' + esc(t('↺ 批注并返工', '↺ Annotate & Rework')) + '</button>' +
+            '</div>' +
+            (selected.decidedAt || selected.wakeupMessage
+              ? '<div style="margin-top:10px;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.03);box-shadow:var(--rim-card)">' +
+                '<div class="kv-row"><span class="kv-label mono">' + esc(t('已裁决', 'Decided')) + '</span><span class="mono" style="color:var(--champagne)">' + esc(selected.decidedAt || '') + '</span></div>' +
+                (selected.annotation ? '<div style="margin-top:4px;color:var(--label-1);font-size:11.5px">' + esc(selected.annotation) + '</div>' : '') +
+                (selected.wakeupMessage ? '<pre class="inbox-pre" style="margin-top:6px;max-height:110px">' + esc(JSON.stringify(selected.wakeupMessage, null, 2)) + '</pre>' : '') +
+                '</div>'
+              : '') +
+            '</div></div>'
+          : '';
+
+        body.innerHTML = filterBar + '<div class="inbox-split">' + listHtml + detailHtml + '</div>';
+      }
+
+      body.scrollTop = prevScroll;
+      document.getElementById('btn-inbox-refresh')?.addEventListener('click', () => fetchInbox());
+      body.querySelectorAll('[data-inbox-filter]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.inboxFilter = btn.dataset.inboxFilter;
+          renderCenter();
+        });
+      });
+      body.querySelectorAll('.inbox-row[data-inbox-id]').forEach((row) => {
+        row.addEventListener('click', () => {
+          state.selectedInboxId = row.dataset.inboxId;
+          renderCenter();
+        });
+      });
+      const annEl = document.getElementById('inbox-annotation-input');
+      if (annEl && selected) {
+        annEl.addEventListener('input', () => {
+          state.inboxDrafts[selected.id] = annEl.value;
+        });
+        document.getElementById('btn-inbox-approve')?.addEventListener('click', (ev) => {
+          decideInbox(selected.id, 'approved', annEl.value, ev.currentTarget);
+        });
+        document.getElementById('btn-inbox-reject')?.addEventListener('click', (ev) => {
+          decideInbox(selected.id, 'rejected', annEl.value, ev.currentTarget);
+        });
+        document.getElementById('btn-inbox-rework')?.addEventListener('click', (ev) => {
+          if (!annEl.value.trim()) {
+            annEl.focus();
+            showToast(t('请先输入返工批注意见', 'Please enter rework annotation first'));
+            return;
+          }
+          decideInbox(selected.id, 'rework', annEl.value, ev.currentTarget);
+        });
+      }
       return;
     }
 
@@ -2817,6 +3117,7 @@ dialog#inspector[open]:where(:not([data-closing]))::backdrop {
     } catch (err) {
       document.getElementById('sse-status').textContent = 'OFFLINE';
     }
+    fetchInbox();
 
     const es = new EventSource('/api/events');
     es.addEventListener('state', (ev) => {
@@ -2824,6 +3125,11 @@ dialog#inspector[open]:where(:not([data-closing]))::backdrop {
         document.getElementById('sse-status').textContent = 'SSE LIVE';
         document.getElementById('sse-dot').style.background = 'var(--green)';
         ingestState(JSON.parse(ev.data));
+      } catch {}
+    });
+    es.addEventListener('inbox', (ev) => {
+      try {
+        ingestInbox(JSON.parse(ev.data));
       } catch {}
     });
     es.onerror = () => {
@@ -2844,6 +3150,15 @@ export async function startWatchWebServer(opts: WatchWebServerOptions): Promise<
   const port = opts.port ?? 9088
   const clients = new Set<ServerResponse>()
   const html = renderWatchWebHtml()
+  let ownedInbox: ApprovalInbox | null = opts.inbox ? null : opts.inboxDbPath ? new ApprovalInbox(opts.inboxDbPath) : null
+  const getInbox = (): ApprovalInbox => {
+    if (opts.inbox) return opts.inbox
+    if (!ownedInbox) {
+      const repoRoot = opts.getState().snapshot.repoRoot || process.cwd()
+      ownedInbox = new ApprovalInbox(resolveInboxPath(repoRoot, opts.inboxDbPath))
+    }
+    return ownedInbox
+  }
 
   const broadcast = (): void => {
     if (clients.size === 0) return
@@ -2857,9 +3172,24 @@ export async function startWatchWebServer(opts: WatchWebServerOptions): Promise<
     }
   }
 
+  const broadcastInbox = (): void => {
+    if (clients.size === 0) return
+    const inbox = opts.inbox ?? ownedInbox
+    if (!inbox) return
+    const payload = `event: inbox\ndata: ${JSON.stringify({ counts: inbox.counts(), cards: inbox.list() })}\n\n`
+    for (const client of clients) {
+      try {
+        client.write(payload)
+      } catch {
+        clients.delete(client)
+      }
+    }
+  }
+
   const server = createServer(async (req, res) => {
     const rawUrl = req.url ?? '/'
-    const pathOnly = rawUrl.split('?')[0]
+    const parsedUrl = new URL(rawUrl, `http://${host}`)
+    const pathOnly = parsedUrl.pathname
 
     if (req.method === 'GET' && (pathOnly === '/' || pathOnly === '/index.html' || pathOnly === '/console')) {
       res.writeHead(200, {
@@ -2876,6 +3206,92 @@ export async function startWatchWebServer(opts: WatchWebServerOptions): Promise<
       return
     }
 
+    if (req.method === 'GET' && pathOnly === '/api/inbox') {
+      try {
+        const statusParam = parsedUrl.searchParams.get('status') ?? undefined
+        const kindParam = parsedUrl.searchParams.get('kind') ?? undefined
+        const repoParam = parsedUrl.searchParams.get('repo') ?? undefined
+        const limitParam = parsedUrl.searchParams.get('limit')
+        if (statusParam && !isInboxCardStatus(statusParam)) {
+          sendJson(res, 400, { ok: false, error: `invalid status: ${statusParam}` })
+          return
+        }
+        if (kindParam && !isInboxCardKind(kindParam)) {
+          sendJson(res, 400, { ok: false, error: `invalid kind: ${kindParam}` })
+          return
+        }
+        const inbox = getInbox()
+        const cards = inbox.list({
+          status: statusParam as InboxCardStatus | undefined,
+          kind: kindParam as InboxCardKind | undefined,
+          repo: repoParam,
+          limit: limitParam ? Number(limitParam) : undefined,
+        })
+        sendJson(res, 200, { ok: true, dbPath: inbox.dbPath, counts: inbox.counts(), cards })
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) })
+      }
+      return
+    }
+
+    if (req.method === 'POST' && pathOnly === '/api/inbox') {
+      try {
+        const parsed = (await readJsonBody(req, 512 * 1024)) as Partial<InboxCardInput>
+        if (!parsed || typeof parsed.title !== 'string' || !parsed.title.trim()) {
+          sendJson(res, 400, { ok: false, error: 'missing title' })
+          return
+        }
+        if (parsed.kind !== undefined && !isInboxCardKind(String(parsed.kind))) {
+          sendJson(res, 400, { ok: false, error: `invalid kind: ${String(parsed.kind)}` })
+          return
+        }
+        const inbox = getInbox()
+        const card = inbox.add({
+          id: typeof parsed.id === 'string' ? parsed.id : undefined,
+          kind: parsed.kind,
+          title: parsed.title,
+          summary: typeof parsed.summary === 'string' ? parsed.summary : undefined,
+          repo: typeof parsed.repo === 'string' ? parsed.repo : undefined,
+          candidateSha: typeof parsed.candidateSha === 'string' ? parsed.candidateSha : undefined,
+          diffExcerpt: typeof parsed.diffExcerpt === 'string' ? parsed.diffExcerpt : undefined,
+          metricsJson: parsed.metricsJson,
+          evidencePaths: Array.isArray(parsed.evidencePaths) ? parsed.evidencePaths.map(String) : undefined,
+          taskId: typeof parsed.taskId === 'string' ? parsed.taskId : undefined,
+          dispatchId: typeof parsed.dispatchId === 'string' ? parsed.dispatchId : undefined,
+        })
+        broadcastInbox()
+        sendJson(res, 200, { ok: true, card, counts: inbox.counts() })
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) })
+      }
+      return
+    }
+
+    if (req.method === 'POST' && pathOnly === '/api/inbox/decide') {
+      try {
+        const parsed = (await readJsonBody(req)) as { id?: unknown; decision?: unknown; annotation?: unknown }
+        if (!parsed || typeof parsed.id !== 'string' || !parsed.id.trim()) {
+          sendJson(res, 400, { ok: false, error: 'missing id' })
+          return
+        }
+        if (typeof parsed.decision !== 'string' || !isInboxDecision(parsed.decision)) {
+          sendJson(res, 400, { ok: false, error: 'invalid decision (expected approved | rejected | rework)' })
+          return
+        }
+        const inbox = getInbox()
+        const card = inbox.decide(parsed.id, {
+          decision: parsed.decision,
+          annotation: typeof parsed.annotation === 'string' ? parsed.annotation : '',
+        })
+        broadcastInbox()
+        sendJson(res, 200, { ok: true, card, wakeupMessage: card.wakeupMessage, counts: inbox.counts() })
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        sendJson(res, msg.includes('not found') ? 404 : 400, { ok: false, error: msg })
+      }
+      return
+    }
+
     if (req.method === 'GET' && pathOnly === '/api/events') {
       res.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
@@ -2883,6 +3299,10 @@ export async function startWatchWebServer(opts: WatchWebServerOptions): Promise<
         connection: 'keep-alive',
       })
       res.write(`event: state\ndata: ${JSON.stringify(opts.getState())}\n\n`)
+      const activeInbox = opts.inbox ?? ownedInbox
+      if (activeInbox) {
+        res.write(`event: inbox\ndata: ${JSON.stringify({ counts: activeInbox.counts(), cards: activeInbox.list() })}\n\n`)
+      }
       clients.add(res)
       req.on('close', () => {
         clients.delete(res)
@@ -2946,7 +3366,11 @@ export async function startWatchWebServer(opts: WatchWebServerOptions): Promise<
     }
     clients.clear()
     await new Promise<void>((resolve) => server.close(() => resolve()))
+    if (ownedInbox) {
+      ownedInbox.close()
+      ownedInbox = null
+    }
   }
 
-  return { server, host, port: boundPort, url, broadcast, close }
+  return { server, host, port: boundPort, url, broadcast, broadcastInbox, close }
 }
