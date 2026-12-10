@@ -54,6 +54,7 @@
   "runtime/ratchet.mts",
   "runtime/memory.mts",
   "runtime/inbox.mts",
+  "runtime/autopilot.mts",
   "runtime/dimensions.mts",
   "runtime/delivery-profile.mts",
   "runtime/github-replay.mts",

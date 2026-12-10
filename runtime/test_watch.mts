@@ -1252,6 +1252,11 @@ test('watch-magpie parses sessions, quota, usage CSV safely and enriches MultiHo
     model: 'gemini-4-neon-medium',
     active: true,
     updatedAtMs: Date.parse('2026-12-09T05:00:30Z'),
+    updatedAtIso: '2026-12-09T05:00:30.000Z',
+    status: 'active' as const,
+    title: 'local title',
+    workspaceMatch: 'exact' as const,
+    rawPath: '/tmp/repo/s-agy-1.jsonl',
   }
   const enriched = mergeMagpieSessionsIntoHostScan(
     {

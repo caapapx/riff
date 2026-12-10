@@ -700,7 +700,7 @@ function buildHeader(
   const modelBrand = resolveModelBrand(snap.model)
   const harnessSpans: Span[] = harnessBrand.badgeSpans.map(bs => ({
     text: bs.text,
-    fg: bs.fg,
+    fg: rgbFg(bs.rgb),
     bold: bs.bold,
   }))
 
@@ -714,7 +714,7 @@ function buildHeader(
   if (cols >= 74) {
     headerSpans.push(
       { text: ' · ', fg: C.line },
-      { text: `${modelBrand.glyph} `, fg: modelBrand.fg, bold: true },
+      { text: `${modelBrand.glyph} `, fg: rgbFg(modelBrand.fgRgb), bold: true },
       { text: snap.model, fg: C.muted },
     )
   }
@@ -880,7 +880,7 @@ function buildAuditorColumn(
   if (snap.ai && aiBrand) {
     lines.push([
       { text: '◪ ', fg: C.purple, bold: true },
-      { text: `${aiBrand.glyph} `, fg: aiBrand.fg, bold: true },
+      { text: `${aiBrand.glyph} `, fg: rgbFg(aiBrand.fgRgb), bold: true },
       { text: `${aiModelShort}  `, fg: C.purple, bold: true },
       { text: '╌╌╌╌╌╌', fg: C.line },
     ])
@@ -990,8 +990,8 @@ function buildLaneCard(lane: LaneState, snap: WatchSnapshot, width: number, heig
   const body: Span[][] = [
     lane.id === 'main'
       ? [
-          { text: `${resolveHarnessBrand(snap.host).glyph} `, fg: resolveHarnessBrand(snap.host).fg, bold: true },
-          { text: `${resolveModelBrand(snap.model).glyph} `, fg: resolveModelBrand(snap.model).fg, bold: true },
+          { text: `${resolveHarnessBrand(snap.host).glyph} `, fg: rgbFg(resolveHarnessBrand(snap.host).fgRgb), bold: true },
+          { text: `${resolveModelBrand(snap.model).glyph} `, fg: rgbFg(resolveModelBrand(snap.model).fgRgb), bold: true },
           { text: loc.role, fg: C.title, bold: true },
         ]
       : [{ text: loc.role, fg: C.title, bold: true }],

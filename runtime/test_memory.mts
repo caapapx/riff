@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { CompoundMemoryStore, resolveMemoryDbPath } from './memory.mts'
+import { CompoundMemoryStore, cjkBigramize, resolveMemoryDbPath } from './memory.mts'
 
 const MEMORY_SCRIPT_PATH = fileURLToPath(new URL('./memory.mts', import.meta.url))
 
@@ -547,5 +547,156 @@ test('CLI supports retain, ingest-blackboard, recall, compile, prune, and stats 
     assert.equal(st.ok, true)
     assert.equal(st.totalLessons, 2)
     assert.equal(st.totalHits, 3)
+  })
+})
+
+test('cjkBigramize preserves ASCII/paths and expands Han runs into 2-grams for FTS5 and BM25 fallback recall', () => {
+  assert.equal(cjkBigramize('runtime/memory.mts ERR_WAL'), 'runtime/memory.mts ERR_WAL')
+  assert.equal(cjkBigramize('的'), '的')
+  assert.equal(
+    cjkBigramize('导出任务重复触发后生成两张同名报表'),
+    '导出 出任 任务 务重 重复 复触 触发 发后 后生 生成 成两 两张 张同 同名 名报 报表',
+  )
+
+  withTempDir(dir => {
+    const dbPath = join(dir, 'cjk-mem.sqlite3')
+    const store = new CompoundMemoryStore(dbPath)
+    let cardLessonId = ''
+    let tzLessonId = ''
+    try {
+      const lCard = store.retain({
+        repo: 'demo-service',
+        filePatterns: ['apps/control-plane/approval.py'],
+        errorSignature: 'ERR_DUP_CARD',
+        ruleText: '导出任务重复触发后生成两张同名报表',
+        lastVerifiedAt: '2026-12-09T00:00:01.000Z',
+      })
+      const lTz = store.retain({
+        repo: 'demo-service',
+        filePatterns: ['apps/control-plane/schedule.py'],
+        errorSignature: 'ERR_TZ_UTC',
+        ruleText: '定时任务确认时丢弃本地时区落成UTC',
+        lastVerifiedAt: '2026-12-09T00:00:02.000Z',
+      })
+      cardLessonId = lCard.id
+      tzLessonId = lTz.id
+
+      const q1 = store.recall('报表重复', { repo: 'demo-service', maxChars: 120 })
+      assert.equal(q1.mode, 'fts5')
+      assert.equal(q1.items[0]?.id, cardLessonId)
+      assert.ok(q1.totalChars <= 120)
+
+      const q2 = store.recall('导出重复', { repo: 'demo-service' })
+      assert.equal(q2.mode, 'fts5')
+      assert.equal(q2.items[0]?.id, cardLessonId)
+
+      const q3 = store.recall('时区确认', { repo: 'demo-service' })
+      assert.equal(q3.mode, 'fts5')
+      assert.equal(q3.items[0]?.id, tzLessonId)
+    } finally {
+      store.close()
+    }
+
+    const fbStore = new CompoundMemoryStore(dbPath, { forceDisableFts5: true })
+    try {
+      assert.equal(fbStore.ftsAvailable, false)
+      const fb1 = fbStore.recall('报表重复', { repo: 'demo-service', maxChars: 120 })
+      assert.equal(fb1.mode, 'fallback_bm25')
+      assert.equal(fb1.items[0]?.id, cardLessonId)
+      assert.ok(fb1.totalChars <= 120)
+
+      const fb2 = fbStore.recall('导出重复', { repo: 'demo-service' })
+      assert.equal(fb2.items[0]?.id, cardLessonId)
+
+      const fb3 = fbStore.recall('时区确认', { repo: 'demo-service' })
+      assert.equal(fb3.items[0]?.id, tzLessonId)
+    } finally {
+      fbStore.close()
+    }
+  })
+})
+
+test('CompoundMemoryStore automatically migrates v1 DB to fts_version=2 without losing lessons', () => {
+  withTempDir(dir => {
+    const dbPath = join(dir, 'v1-legacy.sqlite3')
+    const legacy = new DatabaseSync(dbPath)
+    try {
+      legacy.exec(`
+        CREATE TABLE lessons (
+          id TEXT PRIMARY KEY,
+          repo TEXT NOT NULL,
+          fingerprint TEXT NOT NULL UNIQUE,
+          file_patterns_json TEXT NOT NULL,
+          error_signature TEXT NOT NULL,
+          rule_text TEXT NOT NULL,
+          source_sha TEXT NOT NULL,
+          hit_count INTEGER NOT NULL DEFAULT 1,
+          recall_count INTEGER NOT NULL DEFAULT 0,
+          last_verified_at TEXT NOT NULL,
+          status TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE VIRTUAL TABLE lessons_fts USING fts5(
+          id UNINDEXED, repo, fingerprint, file_patterns, error_signature, rule_text, tokenize='unicode61'
+        );
+      `)
+      // Simulate v1 un-bigramized Chinese row in both lessons and lessons_fts (no meta table yet)
+      legacy
+        .prepare(
+          `INSERT INTO lessons (id, repo, fingerprint, file_patterns_json, error_signature, rule_text, source_sha, hit_count, recall_count, last_verified_at, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          'mem-v1-cjk',
+          'demo-service',
+          'fp-v1-cjk',
+          '["apps/control-plane/approval.py"]',
+          'ERR_DUP_CARD',
+          '导出任务重复触发后生成两张同名报表',
+          'sha-v1',
+          2,
+          0,
+          '2026-12-09T00:00:00.000Z',
+          'candidate',
+          '2026-12-09T00:00:00.000Z',
+          '2026-12-09T00:00:00.000Z',
+        )
+      legacy
+        .prepare(
+          `INSERT INTO lessons_fts (id, repo, fingerprint, file_patterns, error_signature, rule_text)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          'mem-v1-cjk',
+          'demo-service',
+          'fp-v1-cjk',
+          'apps/control-plane/approval.py',
+          'ERR_DUP_CARD',
+          '导出任务重复触发后生成两张同名报表',
+        )
+    } finally {
+      legacy.close()
+    }
+
+    const upgraded = new CompoundMemoryStore(dbPath)
+    try {
+      assert.equal(upgraded.stats().totalLessons, 1)
+      assert.equal(upgraded.getById('mem-v1-cjk')?.hitCount, 2)
+      const rec = upgraded.recall('报表重复', { repo: 'demo-service' })
+      assert.equal(rec.mode, 'fts5')
+      assert.equal(rec.items.length, 1)
+      assert.equal(rec.items[0].id, 'mem-v1-cjk')
+    } finally {
+      upgraded.close()
+    }
+
+    const checkMeta = new DatabaseSync(dbPath, { readOnly: true })
+    try {
+      const row = checkMeta.prepare("SELECT value FROM meta WHERE key = 'fts_version'").get() as { value: string } | undefined
+      assert.equal(row?.value, '2')
+    } finally {
+      checkMeta.close()
+    }
   })
 })

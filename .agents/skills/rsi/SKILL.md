@@ -9,4 +9,4 @@ description: 接管、续接、选择 RSI 工作流。
 
 在仅支持文件读取的宿主，按仓库根目录 `.agents/skills/rsi-review/SKILL.md` 和 `.agents/skills/rsi-retro/SKILL.md` 路由到对应正文。
 
-需要本地闭环运行与治理时，可按需使用 `rsi run`（隔离 worktree 派发与探针）、`rsi ratchet`（开发/留出集卡点与 trace 导出）、`rsi memory`（跨任务经验检索与编译）和 `rsi inbox`（异步审批卡片队列）。
+需要本地闭环运行与治理时，可按需使用 `rsi run`（隔离 worktree 派发与探针）、`rsi ratchet`（开发/留出集卡点与 trace 导出）、`rsi memory`（跨任务经验检索与编译）、`rsi inbox`（异步审批卡片队列）和 `rsi autopilot`（`once` / `daemon` / `status` 闭环调度与唤醒）。

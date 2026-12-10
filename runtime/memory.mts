@@ -293,13 +293,35 @@ function rowToLesson(row: LessonRow): LessonRecord {
   }
 }
 
+const HAN_RUN_RE = /\p{Script=Han}+/gu
+const HAN_CHAR_RE = /\p{Script=Han}/u
+const TOKEN_RE = /[\p{Script=Han}a-z0-9_]+/gu
+const FTS_SCHEMA_VERSION = '2'
+
+export function cjkBigramize(text: string): string {
+  const raw = String(text ?? '')
+  if (!raw.trim()) return ''
+  return raw
+    .replace(HAN_RUN_RE, run => {
+      if (run.length === 1) return ` ${run} `
+      const bigrams: string[] = []
+      for (let i = 0; i < run.length - 1; i += 1) {
+        bigrams.push(run.slice(i, i + 2))
+      }
+      return ` ${bigrams.join(' ')} `
+    })
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 function tokenize(text: string): string[] {
-  const matches = text.toLowerCase().match(/[a-z0-9_]+/g)
+  const expanded = cjkBigramize(text)
+  const matches = expanded.toLowerCase().match(TOKEN_RE)
   if (!matches) return []
   const out: string[] = []
   const seen = new Set<string>()
   for (const tok of matches) {
-    if (tok.length < 2 && !/^\d+$/.test(tok)) continue
+    if (tok.length < 2 && !/^\d+$/.test(tok) && !HAN_CHAR_RE.test(tok)) continue
     if (!seen.has(tok)) {
       seen.add(tok)
       out.push(tok)
@@ -309,7 +331,8 @@ function tokenize(text: string): string[] {
 }
 
 function tokenizeAllWithDuplicates(text: string): string[] {
-  return text.toLowerCase().match(/[a-z0-9_]+/g) ?? []
+  const expanded = cjkBigramize(text)
+  return expanded.toLowerCase().match(TOKEN_RE) ?? []
 }
 
 function escapeRegExp(text: string): string {
@@ -590,11 +613,16 @@ export class CompoundMemoryStore {
         lesson_id TEXT NOT NULL,
         ingested_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
     `)
 
     this.ftsAvailable = options.forceDisableFts5 ? false : this.#probeAndInitFts5()
     if (this.ftsAvailable) {
-      this.#backfillFts5()
+      this.#migrateOrBackfillFts5()
     }
   }
 
@@ -615,6 +643,32 @@ export class CompoundMemoryStore {
     } catch {
       return false
     }
+  }
+
+  #migrateOrBackfillFts5(): void {
+    const verRow = this.#db
+      .prepare("SELECT value FROM meta WHERE key = 'fts_version'")
+      .get() as { value: string } | undefined
+
+    if (verRow?.value !== FTS_SCHEMA_VERSION) {
+      this.#db.exec('BEGIN IMMEDIATE')
+      try {
+        this.#db.exec('DELETE FROM lessons_fts')
+        this.#backfillFts5()
+        this.#db
+          .prepare(
+            `INSERT INTO meta (key, value) VALUES ('fts_version', ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+          )
+          .run(FTS_SCHEMA_VERSION)
+        this.#db.exec('COMMIT')
+      } catch (err) {
+        this.#db.exec('ROLLBACK')
+        throw err
+      }
+      return
+    }
+    this.#backfillFts5()
   }
 
   #backfillFts5(): void {
@@ -639,7 +693,14 @@ export class CompoundMemoryStore {
     )
     for (const row of missing) {
       const patterns = parseJsonStringArray(row.file_patterns_json).join(' ')
-      insertFts.run(row.id, row.repo, row.fingerprint, patterns, row.error_signature, row.rule_text)
+      insertFts.run(
+        row.id,
+        cjkBigramize(row.repo),
+        row.fingerprint,
+        cjkBigramize(patterns),
+        cjkBigramize(row.error_signature),
+        cjkBigramize(row.rule_text),
+      )
     }
   }
 
@@ -653,11 +714,11 @@ export class CompoundMemoryStore {
       )
       .run(
         lesson.id,
-        lesson.repo,
+        cjkBigramize(lesson.repo),
         lesson.fingerprint,
-        lesson.filePatterns.join(' '),
-        lesson.errorSignature,
-        lesson.ruleText,
+        cjkBigramize(lesson.filePatterns.join(' ')),
+        cjkBigramize(lesson.errorSignature),
+        cjkBigramize(lesson.ruleText),
       )
   }
 
@@ -1047,6 +1108,17 @@ export class CompoundMemoryStore {
 
     for (const lesson of allEligible) {
       const baseTextScore = usedMode === 'fts5' ? (ftsScores.get(lesson.id) ?? 0) : (fallbackScores.get(lesson.id) ?? 0)
+      let coverageScore = 0
+      if (baseTextScore > 0 && queryTokens.length > 0) {
+        const docTokenSet = new Set(
+          tokenize(`${lesson.repo} ${lesson.errorSignature} ${lesson.filePatterns.join(' ')} ${lesson.ruleText}`),
+        )
+        let matched = 0
+        for (const qt of queryTokens) {
+          if (docTokenSet.has(qt)) matched += 1
+        }
+        coverageScore = (matched / queryTokens.length) * 2.0
+      }
 
       let pathScore = 0
       if (targetPaths.length > 0 && lesson.filePatterns.length > 0) {
@@ -1076,12 +1148,12 @@ export class CompoundMemoryStore {
         }
       }
 
-      const signal = baseTextScore + pathScore + errorScore
+      const signal = baseTextScore + coverageScore + pathScore + errorScore
       if (hasSearchCriteria && signal <= 0) continue
 
       const statusBoost = lesson.status === 'promoted' ? 0.5 : 0
       const hitBoost = Math.min(2.0, Math.log2(1 + lesson.hitCount) * 0.35)
-      const totalScore = Number((signal + statusBoost + hitBoost).toFixed(4))
+      const totalScore = Number((signal + statusBoost + hitBoost).toFixed(6))
       if (options.minScore !== undefined && totalScore < options.minScore) continue
 
       scored.push({ lesson, score: totalScore })

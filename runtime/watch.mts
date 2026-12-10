@@ -75,8 +75,12 @@ const USAGE = [
 ].join('\n')
 
 type SessionFollowerLike = {
-  poll(includeRepo?: boolean): { newEvents: number }
+  poll(includeRepo?: boolean): number | { newEvents: number }
   loadAllForReplay?: () => ObserverEvent[]
+}
+
+function pollNewEventsCount(res: number | { newEvents: number }): number {
+  return typeof res === 'number' ? res : res.newEvents
 }
 
 function getKimiSessionMtimeMs(wirePath: string): number {
@@ -581,6 +585,7 @@ async function run(): Promise<void> {
       port: Number.isFinite(webPort) && webPort >= 0 ? webPort : 9088,
       getState: buildWebState,
       onAction: async (req) => {
+        const action: string = req.action
         if (req.action === 'refresh') {
           if (follower) follower.poll(true)
           else engine.ingest(probeRepoSnapshot(root))
@@ -611,6 +616,9 @@ async function run(): Promise<void> {
         if (req.action === 'export_retro') {
           const snap = engine.getSnapshot(Date.now(), windowScope)
           const retroPath = writeRetroDraft(sessionRoot, formatRetroMarkdown(snap))
+          if (!retroPath) {
+            return { ok: false, error: lang === 'en' ? 'Failed to write retro draft' : '写入复盘草稿失败' }
+          }
           statusNotice = lang === 'en' ? `Exported ${basename(retroPath)}` : `已导出 ${basename(retroPath)}`
           return { ok: true, notice: statusNotice }
         }
@@ -658,8 +666,9 @@ async function run(): Promise<void> {
             host: 'kimi-code',
             repoRoot: next.cwd,
           })
-          follower = new KimiSessionFollower(next, engine)
-          follower.poll(true)
+          const nextFollower = new KimiSessionFollower(next, engine)
+          follower = nextFollower
+          nextFollower.poll(true)
           if (aiCtrl) {
             aiCtrl.dispose()
             aiCtrl = null
@@ -671,17 +680,17 @@ async function run(): Promise<void> {
           }
           return { ok: true, notice: statusNotice }
         }
-        if (req.action === 'replay_enter') {
+        if (action === 'replay_enter') {
           const r = enterReplay()
           if (!r.ok) return { ok: false, error: r.error }
           return { ok: true, notice: statusNotice }
         }
-        if (req.action === 'replay_exit') {
+        if (action === 'replay_exit') {
           exitReplay()
           statusNotice = lang === 'en' ? 'Returned to live telemetry' : '已切回实时观测'
           return { ok: true, notice: statusNotice }
         }
-        if (req.action === 'replay_toggle') {
+        if (action === 'replay_toggle') {
           if (!replayActive) {
             const r = enterReplay()
             if (!r.ok) return { ok: false, error: r.error }
@@ -695,7 +704,7 @@ async function run(): Promise<void> {
           replayPlaying = !replayPlaying
           return { ok: true }
         }
-        if (req.action === 'replay_seek' && req.value !== undefined) {
+        if (action === 'replay_seek' && req.value !== undefined) {
           if (!replayActive) return { ok: false, error: 'replay not active' }
           const n = Number(req.value)
           if (!Number.isFinite(n)) return { ok: false, error: 'invalid seek index' }
@@ -703,7 +712,7 @@ async function run(): Promise<void> {
           rebuildReplayEngine(n)
           return { ok: true }
         }
-        if (req.action === 'replay_step') {
+        if (action === 'replay_step') {
           if (!replayActive) return { ok: false, error: 'replay not active' }
           replayPlaying = false
           const delta = Number(req.value)
@@ -711,7 +720,7 @@ async function run(): Promise<void> {
           rebuildReplayEngine(replayIdx + step)
           return { ok: true }
         }
-        if (req.action === 'replay_speed') {
+        if (action === 'replay_speed') {
           replaySpeed = replaySpeed === 1 ? 2 : replaySpeed === 2 ? 5 : 1
           return { ok: true }
         }
@@ -728,7 +737,7 @@ async function run(): Promise<void> {
       let changed = false
       if (follower) {
         const res = follower.poll(tickCount % 3 === 0)
-        changed = res.newEvents > 0 || tickCount % 2 === 0
+        changed = pollNewEventsCount(res) > 0 || tickCount % 2 === 0
       } else if (tickCount % 3 === 0) {
         engine.ingest(probeRepoSnapshot(root))
         changed = true
@@ -1064,7 +1073,7 @@ async function run(): Promise<void> {
         updatePhaseFades(replaySnap)
         prevSnap = replaySnap
       } else {
-        const delta = follower ? follower.poll(false) : 0
+        const delta = follower ? pollNewEventsCount(follower.poll(false)) : 0
         const nowSnap = engine.getSnapshot(Date.now(), windowScope)
         updatePhaseFades(nowSnap)
         if (delta > 0 && aiCtrl) {

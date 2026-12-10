@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
+import type { Stats } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -134,7 +135,7 @@ function extractLatestModelFromTailText(tailText: string): string | undefined {
   return undefined
 }
 
-function safeStat(path: string): ReturnType<typeof statSync> | null {
+function safeStat(path: string): Stats | null {
   try {
     return statSync(path)
   } catch {

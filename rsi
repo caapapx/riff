@@ -92,6 +92,7 @@ def main():
     sub.add_parser('ratchet', help='run behavioral keep/revert ratchet and export trace packs')
     sub.add_parser('memory', help='retain, recall, compile, and prune compound RSI lessons')
     sub.add_parser('inbox', help='manage human approval cards in the SQLite approval inbox')
+    sub.add_parser('autopilot', help='run outer-loop discovery, worktree dispatch, ratchet, and inbox wakeup')
     sub.add_parser('profile', help='manage self-learning RSI delivery profiles and human-gated promotion proposals')
     sub.add_parser('github-replay', help='run offline anti-leakage GitHub PR/commit replay extraction and Pareto evaluation')
     argv = sys.argv[1:]
@@ -103,6 +104,7 @@ def main():
         'ratchet': 'runtime/ratchet.mts',
         'memory': 'runtime/memory.mts',
         'inbox': 'runtime/inbox.mts',
+        'autopilot': 'runtime/autopilot.mts',
         'profile': 'runtime/delivery-profile.mts',
         'github-replay': 'runtime/github-replay.mts',
     }

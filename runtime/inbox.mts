@@ -23,11 +23,19 @@ export type InboxCardInput = {
   evidencePaths?: string[]
   taskId?: string
   dispatchId?: string
+  worktreePath?: string
+  branchName?: string
+  adapter?: string
+  model?: string
+  sessionId?: string
+  parentCardId?: string
   status?: InboxCardStatus
   annotation?: string
   createdAt?: string
   decidedAt?: string | null
   wakeupMessage?: TypedInboxMessage | null
+  consumedAt?: string | null
+  consumedReceiptJson?: string | Record<string, unknown> | null
 }
 
 export type InboxCard = {
@@ -42,11 +50,19 @@ export type InboxCard = {
   evidencePaths: string[]
   taskId: string
   dispatchId: string
+  worktreePath: string
+  branchName: string
+  adapter: string
+  model: string
+  sessionId: string
+  parentCardId: string
   status: InboxCardStatus
   annotation: string
   createdAt: string
   decidedAt: string | null
   wakeupMessage: TypedInboxMessage | null
+  consumedAt: string | null
+  consumedReceiptJson: string
 }
 
 export type InboxListFilter = {
@@ -161,12 +177,26 @@ type InboxRow = {
   evidence_paths_json: string
   task_id: string
   dispatch_id: string
+  worktree_path: string
+  branch_name: string
+  adapter: string
+  model: string
+  session_id: string
+  parent_card_id: string
   status: string
   annotation: string
   created_at: string
   decided_at: string | null
   wakeup_message_json: string | null
+  consumed_at: string | null
+  consumed_receipt_json: string
 }
+
+const INBOX_SELECT_COLUMNS = `id, kind, title, summary, repo, candidate_sha, diff_excerpt,
+  metrics_json, evidence_paths_json, task_id, dispatch_id,
+  worktree_path, branch_name, adapter, model, session_id, parent_card_id,
+  status, annotation, created_at, decided_at, wakeup_message_json,
+  consumed_at, consumed_receipt_json`
 
 function rowToCard(row: InboxRow): InboxCard {
   const kind: InboxCardKind = isInboxCardKind(row.kind) ? row.kind : 'diff'
@@ -183,11 +213,19 @@ function rowToCard(row: InboxRow): InboxCard {
     evidencePaths: parseJsonStringArray(row.evidence_paths_json),
     taskId: row.task_id,
     dispatchId: row.dispatch_id,
+    worktreePath: row.worktree_path ?? '',
+    branchName: row.branch_name ?? '',
+    adapter: row.adapter ?? '',
+    model: row.model ?? '',
+    sessionId: row.session_id ?? '',
+    parentCardId: row.parent_card_id ?? '',
     status,
     annotation: row.annotation,
     createdAt: row.created_at,
     decidedAt: row.decided_at ?? null,
     wakeupMessage: parseWakeupMessage(row.wakeup_message_json),
+    consumedAt: row.consumed_at ?? null,
+    consumedReceiptJson: row.consumed_receipt_json ?? '',
   }
 }
 
@@ -219,15 +257,46 @@ export class ApprovalInbox {
         evidence_paths_json TEXT NOT NULL DEFAULT '[]',
         task_id TEXT NOT NULL DEFAULT '',
         dispatch_id TEXT NOT NULL DEFAULT '',
+        worktree_path TEXT NOT NULL DEFAULT '',
+        branch_name TEXT NOT NULL DEFAULT '',
+        adapter TEXT NOT NULL DEFAULT '',
+        model TEXT NOT NULL DEFAULT '',
+        session_id TEXT NOT NULL DEFAULT '',
+        parent_card_id TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL DEFAULT 'pending',
         annotation TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL,
         decided_at TEXT,
-        wakeup_message_json TEXT
+        wakeup_message_json TEXT,
+        consumed_at TEXT,
+        consumed_receipt_json TEXT NOT NULL DEFAULT ''
       );
       CREATE INDEX IF NOT EXISTS idx_inbox_status_time ON inbox_cards(status, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_inbox_kind_time ON inbox_cards(kind, created_at DESC);
     `)
+    this.#migrateSchema()
+  }
+
+  #migrateSchema(): void {
+    const existingCols = new Set(
+      (this.#db.prepare('PRAGMA table_info(inbox_cards)').all() as Array<{ name: string }>).map(c => c.name),
+    )
+    const migrations: Array<[string, string]> = [
+      ['worktree_path', "TEXT NOT NULL DEFAULT ''"],
+      ['branch_name', "TEXT NOT NULL DEFAULT ''"],
+      ['adapter', "TEXT NOT NULL DEFAULT ''"],
+      ['model', "TEXT NOT NULL DEFAULT ''"],
+      ['session_id', "TEXT NOT NULL DEFAULT ''"],
+      ['parent_card_id', "TEXT NOT NULL DEFAULT ''"],
+      ['consumed_at', 'TEXT'],
+      ['consumed_receipt_json', "TEXT NOT NULL DEFAULT ''"],
+    ]
+    for (const [col, def] of migrations) {
+      if (!existingCols.has(col)) {
+        this.#db.exec(`ALTER TABLE inbox_cards ADD COLUMN ${col} ${def};`)
+      }
+    }
+    this.#db.exec('CREATE INDEX IF NOT EXISTS idx_inbox_unconsumed ON inbox_cards(status, consumed_at, decided_at ASC);')
   }
 
   add(input: InboxCardInput): InboxCard {
@@ -258,11 +327,19 @@ export class ApprovalInbox {
       evidencePaths: normalizeStringList(input.evidencePaths),
       taskId: String(input.taskId ?? '').trim() || id,
       dispatchId: String(input.dispatchId ?? '').trim() || `inbox:${id}`,
+      worktreePath: String(input.worktreePath ?? '').trim(),
+      branchName: String(input.branchName ?? '').trim(),
+      adapter: String(input.adapter ?? '').trim(),
+      model: String(input.model ?? '').trim(),
+      sessionId: String(input.sessionId ?? '').trim(),
+      parentCardId: String(input.parentCardId ?? '').trim(),
       status: statusRaw,
       annotation: String(input.annotation ?? '').trim(),
       createdAt,
       decidedAt: input.decidedAt ?? null,
       wakeupMessage: input.wakeupMessage ?? null,
+      consumedAt: input.consumedAt ?? null,
+      consumedReceiptJson: normalizeMetricsJson(input.consumedReceiptJson),
     }
 
     this.#db
@@ -270,8 +347,10 @@ export class ApprovalInbox {
         `INSERT INTO inbox_cards (
           id, kind, title, summary, repo, candidate_sha, diff_excerpt,
           metrics_json, evidence_paths_json, task_id, dispatch_id,
-          status, annotation, created_at, decided_at, wakeup_message_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          worktree_path, branch_name, adapter, model, session_id, parent_card_id,
+          status, annotation, created_at, decided_at, wakeup_message_json,
+          consumed_at, consumed_receipt_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           kind = excluded.kind,
           title = excluded.title,
@@ -283,11 +362,19 @@ export class ApprovalInbox {
           evidence_paths_json = excluded.evidence_paths_json,
           task_id = excluded.task_id,
           dispatch_id = excluded.dispatch_id,
+          worktree_path = excluded.worktree_path,
+          branch_name = excluded.branch_name,
+          adapter = excluded.adapter,
+          model = excluded.model,
+          session_id = excluded.session_id,
+          parent_card_id = excluded.parent_card_id,
           status = excluded.status,
           annotation = excluded.annotation,
           created_at = excluded.created_at,
           decided_at = excluded.decided_at,
-          wakeup_message_json = excluded.wakeup_message_json`,
+          wakeup_message_json = excluded.wakeup_message_json,
+          consumed_at = excluded.consumed_at,
+          consumed_receipt_json = excluded.consumed_receipt_json`,
       )
       .run(
         card.id,
@@ -301,11 +388,19 @@ export class ApprovalInbox {
         JSON.stringify(card.evidencePaths),
         card.taskId,
         card.dispatchId,
+        card.worktreePath,
+        card.branchName,
+        card.adapter,
+        card.model,
+        card.sessionId,
+        card.parentCardId,
         card.status,
         card.annotation,
         card.createdAt,
         card.decidedAt,
         card.wakeupMessage ? JSON.stringify(card.wakeupMessage) : null,
+        card.consumedAt,
+        card.consumedReceiptJson,
       )
 
     return card
@@ -316,9 +411,7 @@ export class ApprovalInbox {
     if (!trimmed) return null
     const row = this.#db
       .prepare(
-        `SELECT id, kind, title, summary, repo, candidate_sha, diff_excerpt,
-                metrics_json, evidence_paths_json, task_id, dispatch_id,
-                status, annotation, created_at, decided_at, wakeup_message_json
+        `SELECT ${INBOX_SELECT_COLUMNS}
          FROM inbox_cards
          WHERE id = ?`,
       )
@@ -353,9 +446,7 @@ export class ApprovalInbox {
 
     const rows = this.#db
       .prepare(
-        `SELECT id, kind, title, summary, repo, candidate_sha, diff_excerpt,
-                metrics_json, evidence_paths_json, task_id, dispatch_id,
-                status, annotation, created_at, decided_at, wakeup_message_json
+        `SELECT ${INBOX_SELECT_COLUMNS}
          FROM inbox_cards
          ${where}
          ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END ASC, created_at DESC, rowid DESC
@@ -364,6 +455,49 @@ export class ApprovalInbox {
       .all(...params) as InboxRow[]
 
     return rows.map(rowToCard)
+  }
+
+  listUnconsumedDecisions(limit = 200): InboxCard[] {
+    const capped = Math.max(1, Math.min(1000, Math.floor(limit)))
+    const rows = this.#db
+      .prepare(
+        `SELECT ${INBOX_SELECT_COLUMNS}
+         FROM inbox_cards
+         WHERE status IN ('approved', 'rejected', 'rework')
+           AND (consumed_at IS NULL OR consumed_at = '')
+         ORDER BY decided_at ASC, rowid ASC
+         LIMIT ?`,
+      )
+      .all(capped) as InboxRow[]
+    return rows.map(rowToCard)
+  }
+
+  markConsumed(
+    id: string,
+    receiptJson?: string | Record<string, unknown> | null,
+    consumedAt?: string,
+  ): InboxCard {
+    const trimmedId = String(id ?? '').trim()
+    if (!trimmedId) {
+      throw new Error('markConsumed requires a non-empty card id')
+    }
+    const existing = this.get(trimmedId)
+    if (!existing) {
+      throw new Error(`inbox card not found: ${trimmedId}`)
+    }
+    if (existing.consumedAt) {
+      return existing
+    }
+    const ts = consumedAt?.trim() || new Date().toISOString()
+    const receipt = normalizeMetricsJson(receiptJson)
+    this.#db
+      .prepare(
+        `UPDATE inbox_cards
+         SET consumed_at = ?, consumed_receipt_json = ?
+         WHERE id = ? AND (consumed_at IS NULL OR consumed_at = '')`,
+      )
+      .run(ts, receipt, existing.id)
+    return this.get(existing.id)!
   }
 
   counts(): InboxCounts {
@@ -419,7 +553,8 @@ export class ApprovalInbox {
     this.#db
       .prepare(
         `UPDATE inbox_cards
-         SET status = ?, annotation = ?, decided_at = ?, wakeup_message_json = ?
+         SET status = ?, annotation = ?, decided_at = ?, wakeup_message_json = ?,
+             consumed_at = NULL, consumed_receipt_json = ''
          WHERE id = ?`,
       )
       .run(decision, annotation, decidedAt, JSON.stringify(wakeupMessage), existing.id)
@@ -430,6 +565,8 @@ export class ApprovalInbox {
       annotation,
       decidedAt,
       wakeupMessage,
+      consumedAt: null,
+      consumedReceiptJson: '',
     }
   }
 
@@ -476,6 +613,12 @@ function runCli(): void {
       evidence: { type: 'string' },
       'task-id': { type: 'string' },
       'dispatch-id': { type: 'string' },
+      'worktree-path': { type: 'string' },
+      'branch-name': { type: 'string' },
+      adapter: { type: 'string' },
+      model: { type: 'string' },
+      'session-id': { type: 'string' },
+      'parent-card-id': { type: 'string' },
       status: { type: 'string' },
       decision: { type: 'string' },
       annotation: { type: 'string' },
@@ -541,6 +684,12 @@ function runCli(): void {
         evidencePaths: values.evidence ? splitCsv(values.evidence) : fromJson.evidencePaths,
         taskId: values['task-id'] ?? fromJson.taskId,
         dispatchId: values['dispatch-id'] ?? fromJson.dispatchId,
+        worktreePath: values['worktree-path'] ?? fromJson.worktreePath,
+        branchName: values['branch-name'] ?? fromJson.branchName,
+        adapter: values.adapter ?? fromJson.adapter,
+        model: values.model ?? fromJson.model,
+        sessionId: values['session-id'] ?? fromJson.sessionId,
+        parentCardId: values['parent-card-id'] ?? fromJson.parentCardId,
       })
       process.stdout.write(`${JSON.stringify({ ok: true, dbPath, card })}\n`)
       return

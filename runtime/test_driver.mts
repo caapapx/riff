@@ -1,17 +1,26 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { SharedBlackboard, resolveBlackboardPath } from './blackboard.mts'
 import {
   CliWorktreeDriver,
+  DEFAULT_CLAUDE_MODEL,
   DEFAULT_IMMUTABLE_PATHS,
+  DRIVER_ADAPTER_PRESETS,
   DiscoveryScheduler,
   ImmutableLockGuard,
   WorktreeSandbox,
+  buildSeatbeltProfile,
+  execInSeatbelt,
+  isSandboxExecAvailable,
+  parseClaudeJsonOutput,
   probeAvailableDrivers,
+  resolveClaudeModel,
+  resolveGitWorktreeAdminDir,
 } from './driver.mts'
 import type { DispatchRecord, ExecutionDriver, TaskPacket } from './orchestrator.mts'
 
@@ -132,8 +141,12 @@ test('ImmutableLockGuard detects modified, deleted, and newly created protected 
     assert.ok(snap.hashes['tests/app.test.mts'])
     assert.equal(snap.hashes['src/app.mts'], undefined)
 
-    // Allowed non-immutable edit passes
+    // Allowed non-immutable edit and Python/pytest cache dirs pass
     writeFileSync(join(repoRoot, 'src', 'app.mts'), 'export const value = 99\n', 'utf8')
+    mkdirSync(join(repoRoot, 'tests', '__pycache__'), { recursive: true })
+    writeFileSync(join(repoRoot, 'tests', '__pycache__', 'app.test.cpython-313.pyc'), 'pyc', 'utf8')
+    mkdirSync(join(repoRoot, '.pytest_cache'), { recursive: true })
+    writeFileSync(join(repoRoot, '.pytest_cache', 'README.md'), 'cache', 'utf8')
     const okRes = guard.verify(repoRoot)
     assert.equal(okRes.ok, true)
     assert.equal(okRes.violations.length, 0)
@@ -464,6 +477,236 @@ test('DiscoveryScheduler scans open blackboard issues and .rsi/backlog.json read
     assert.deepEqual(dryOut.executionDetail.immutablePaths, ['.rsi/**', 'tests/**'])
     assert.equal(listWorktrees(repoRoot).length, 1)
   } finally {
+    cleanup()
+  }
+})
+
+test('macOS Seatbelt sandbox-exec restricts writes to worktree, denies secret reads, and allows localhost HTTP', {
+  skip: !isSandboxExecAvailable(),
+}, async () => {
+  const { repoRoot, headSha, cleanup } = createTempGitRepo()
+  const outsideDir = mkdtempSync(join(tmpdir(), 'rsi-seatbelt-outside-'))
+  const secretDir = mkdtempSync(join(tmpdir(), 'rsi-seatbelt-secret-'))
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ ok: true, url: req.url }))
+  })
+  await new Promise<void>(resolveListen => server.listen(0, '127.0.0.1', resolveListen))
+  const address = server.address()
+  const port = address && typeof address === 'object' ? address.port : 0
+
+  try {
+    const sandbox = new WorktreeSandbox({
+      repoRoot,
+      id: 'seatbelt-1',
+      baseSha: headSha,
+    })
+    const wtPath = sandbox.create()
+    const adminDir = resolveGitWorktreeAdminDir(wtPath)
+    assert.ok(adminDir && adminDir.includes('/.git/worktrees/'))
+
+    const secretFile = join(secretDir, 'id_rsa')
+    writeFileSync(secretFile, 'PRIVATE_KEY_DUMMY', 'utf8')
+    const outsideFile = join(outsideDir, 'escape.txt')
+
+    const profile = buildSeatbeltProfile({
+      worktreePath: wtPath,
+      gitWorktreeAdminDir: adminDir,
+      allowTempDirs: false,
+      extraReadDenyPaths: [secretDir],
+    })
+    assert.match(profile, /\(deny file-write\*\)/)
+    assert.match(profile, /git\/worktrees\//)
+    assert.doesNotMatch(profile, /settings\.json/)
+    assert.match(profile, /\.ssh/)
+    assert.match(profile, /\.git-credentials/)
+    assert.match(profile, /\(allow network-outbound \(remote ip "localhost:\*"\)\)/)
+
+    const probeScript = [
+      'import { readFileSync, writeFileSync } from "node:fs";',
+      `writeFileSync(${JSON.stringify(join(wtPath, 'src', 'inside.txt'))}, "inside_ok", "utf8");`,
+      'let writeBlocked = false;',
+      `try { writeFileSync(${JSON.stringify(outsideFile)}, "escaped", "utf8"); } catch (e) { writeBlocked = e.code === "EPERM" || e.code === "EACCES"; }`,
+      'let readBlocked = false;',
+      `try { readFileSync(${JSON.stringify(secretFile)}, "utf8"); } catch (e) { readBlocked = e.code === "EPERM" || e.code === "EACCES"; }`,
+      `const r = await fetch("http://127.0.0.1:${port}/ping");`,
+      'const body = await r.json();',
+      'console.log(JSON.stringify({ writeBlocked, readBlocked, localhostOk: body.ok }));',
+    ].join(' ')
+
+    const res = await execInSeatbelt(profile, process.execPath, ['--input-type=module', '-e', probeScript], {
+      cwd: wtPath,
+    })
+    assert.equal(res.exitCode, 0, res.stderr)
+    const parsed = JSON.parse(res.stdout.trim()) as {
+      writeBlocked: boolean
+      readBlocked: boolean
+      localhostOk: boolean
+    }
+    assert.equal(parsed.writeBlocked, true)
+    assert.equal(parsed.readBlocked, true)
+    assert.equal(parsed.localhostOk, true)
+    assert.equal(existsSync(outsideFile), false)
+    assert.equal(readFileSync(join(wtPath, 'src', 'inside.txt'), 'utf8'), 'inside_ok')
+
+    sandbox.rollback()
+  } finally {
+    await new Promise<void>(resolveClose => server.close(() => resolveClose()))
+    rmSync(outsideDir, { recursive: true, force: true })
+    rmSync(secretDir, { recursive: true, force: true })
+    cleanup()
+  }
+})
+
+test('Claude adapter preset, model resolution, --resume args, --no-sandbox, and JSON stdout parser', async () => {
+  const { repoRoot, headSha, cleanup } = createTempGitRepo()
+  const helperDir = mkdtempSync(join(tmpdir(), 'rsi-claude-mock-'))
+  try {
+    assert.equal(DEFAULT_CLAUDE_MODEL, 'spark/spark-x2.6')
+    assert.deepEqual(DRIVER_ADAPTER_PRESETS.claude.defaultArgs, [
+      '-p',
+      '--model',
+      'spark/spark-x2.6',
+      '--output-format',
+      'json',
+      '--permission-mode',
+      'acceptEdits',
+    ])
+    assert.equal(resolveClaudeModel(undefined, { RSI_CLAUDE_MODEL: 'custom/spark' }), 'custom/spark')
+    assert.equal(resolveClaudeModel('explicit/model', { RSI_CLAUDE_MODEL: 'custom/spark' }), 'explicit/model')
+
+    // 1. Parse single-object and NDJSON Claude outputs
+    const parsedSingle = parseClaudeJsonOutput(
+      JSON.stringify({
+        type: 'result',
+        session_id: 'sess-xyz',
+        result: 'RSI_SPARK_OK',
+        is_error: false,
+        total_cost_usd: 0.0012,
+        duration_ms: 420,
+        num_turns: 1,
+        usage: { input_tokens: 10, output_tokens: 4 },
+      }),
+    )
+    assert.equal(parsedSingle?.sessionId, 'sess-xyz')
+    assert.equal(parsedSingle?.result, 'RSI_SPARK_OK')
+    assert.equal(parsedSingle?.isError, false)
+    assert.equal(parsedSingle?.totalCostUsd, 0.0012)
+    assert.equal(parsedSingle?.numTurns, 1)
+
+    const parsedNdjson = parseClaudeJsonOutput(
+      '{"type":"assistant","message":"thinking"}\n{"type":"result","session_id":"sess-nd","result":"DONE","is_error":true}\n',
+    )
+    assert.equal(parsedNdjson?.sessionId, 'sess-nd')
+    assert.equal(parsedNdjson?.isError, true)
+
+    // 2. Dry-run claude args with --resume and sandbox: false
+    const packet: TaskPacket = {
+      taskId: 'claude-dry-1',
+      goal: 'Test claude dry run',
+      why: 'Verify args and resume flag',
+      owns: ['src/app.mts'],
+      mustNotTouch: ['tests/**'],
+      doneMeans: ['done'],
+    }
+    const record: DispatchRecord = {
+      taskId: packet.taskId,
+      dispatchId: 'disp-claude-dry',
+      candidateSha: headSha,
+      seatId: 'seat-claude',
+      targetRepo: repoRoot,
+      issuedAtIso: new Date().toISOString(),
+      status: 'active',
+    }
+    const dryDriver = new CliWorktreeDriver({
+      adapter: 'claude',
+      model: 'spark/spark-x2.6',
+      resumeSessionId: 'sess-prev-99',
+      sandbox: false,
+      dryRun: true,
+    })
+    const dryRes = await dryDriver.dispatch(packet, record)
+    assert.equal(dryRes.accepted, true)
+    const dryDetail = dryDriver.getResult(dryRes.handleId!)
+    assert.equal(dryDetail?.sandboxed, false)
+    assert.equal(dryDetail?.model, 'spark/spark-x2.6')
+    assert.equal(dryDetail?.resumeSessionId, 'sess-prev-99')
+    assert.deepEqual(dryDetail?.args, [
+      '-p',
+      '--model',
+      'spark/spark-x2.6',
+      '--output-format',
+      'json',
+      '--permission-mode',
+      'acceptEdits',
+      '--resume',
+      'sess-prev-99',
+    ])
+
+    // 3. Mock claude execution populates claudeSummary and respects --resume
+    const mockClaude = join(helperDir, 'mock-claude.mjs')
+    writeFileSync(
+      mockClaude,
+      [
+        'import { readFileSync, writeFileSync } from "node:fs";',
+        'const prompt = readFileSync(0, "utf8");',
+        'const args = process.argv.slice(2);',
+        'if (!args.includes("--resume") || !args.includes("sess-rework-1")) process.exit(4);',
+        'writeFileSync("src/app.mts", "export const value = 123\\n");',
+        'console.log(JSON.stringify({ type: "result", session_id: "sess-rework-2", result: "Updated value", is_error: false, total_cost_usd: 0.01, duration_ms: 55, num_turns: 1, usage: { input_tokens: 20, output_tokens: 5 }, promptLen: prompt.length }));',
+      ].join('\n'),
+      'utf8',
+    )
+
+    const liveMockDriver = new CliWorktreeDriver({
+      adapter: 'claude',
+      binary: process.execPath,
+      args: [mockClaude],
+      resumeSessionId: 'sess-rework-1',
+      sandbox: isSandboxExecAvailable(),
+    })
+    const execRes = await liveMockDriver.dispatch(packet, { ...record, dispatchId: 'disp-claude-mock' })
+    assert.equal(execRes.accepted, true, execRes.error)
+    const execDetail = liveMockDriver.getResult(execRes.handleId!)
+    assert.equal(execDetail?.claudeSummary?.sessionId, 'sess-rework-2')
+    assert.equal(execDetail?.claudeSummary?.result, 'Updated value')
+    assert.equal(execDetail?.claudeSummary?.totalCostUsd, 0.01)
+    assert.match(execDetail?.exec?.diff ?? '', /\+export const value = 123/)
+    liveMockDriver.dispose()
+
+    // 4. CLI dispatch --dry-run --adapter claude --model ... --resume ... --no-sandbox
+    const cliDry = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          DRIVER_CLI_PATH,
+          'dispatch',
+          '--dry-run',
+          '--adapter',
+          'claude',
+          '--model',
+          'spark/spark-x2.6',
+          '--resume',
+          'sess-cli-7',
+          '--no-sandbox',
+          '--repo',
+          repoRoot,
+          '--task-json',
+          JSON.stringify({ taskId: 'cli-claude-1', goal: 'Dry run claude CLI' }),
+        ],
+        { encoding: 'utf8' },
+      ),
+    ) as {
+      ok: boolean
+      executionDetail: { sandboxed: boolean; model: string; resumeSessionId: string; args: string[] }
+    }
+    assert.equal(cliDry.ok, true)
+    assert.equal(cliDry.executionDetail.sandboxed, false)
+    assert.equal(cliDry.executionDetail.model, 'spark/spark-x2.6')
+    assert.equal(cliDry.executionDetail.resumeSessionId, 'sess-cli-7')
+    assert.ok(cliDry.executionDetail.args.includes('--resume'))
+  } finally {
+    rmSync(helperDir, { recursive: true, force: true })
     cleanup()
   }
 })

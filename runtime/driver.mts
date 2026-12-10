@@ -10,9 +10,10 @@ import {
   readlinkSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
@@ -32,6 +33,8 @@ export type DriverAdapterPreset = {
   description: string
 }
 
+export const DEFAULT_CLAUDE_MODEL = 'spark/spark-x2.6'
+
 export const DRIVER_ADAPTER_PRESETS: Record<DriverAdapterKind, DriverAdapterPreset> = {
   codex: {
     kind: 'codex',
@@ -43,9 +46,9 @@ export const DRIVER_ADAPTER_PRESETS: Record<DriverAdapterKind, DriverAdapterPres
   claude: {
     kind: 'claude',
     binary: 'claude',
-    defaultArgs: ['-p', '--output-format', 'json'],
+    defaultArgs: ['-p', '--model', DEFAULT_CLAUDE_MODEL, '--output-format', 'json', '--permission-mode', 'acceptEdits'],
     promptTransport: 'stdin',
-    description: 'Anthropic Claude Code CLI print mode via stdin',
+    description: 'Anthropic Claude Code CLI non-interactive print mode via stdin',
   },
   kimi: {
     kind: 'kimi',
@@ -90,12 +93,54 @@ export type DriverProbeResult = {
   promptTransport: PromptTransport
 }
 
+export type SeatbeltProfileOptions = {
+  worktreePath: string
+  gitWorktreeAdminDir?: string | null
+  homeDir?: string
+  allowTempDirs?: boolean
+  extraWritePaths?: readonly string[]
+  extraReadDenyPaths?: readonly string[]
+}
+
+export type SeatbeltExecOptions = {
+  cwd?: string
+  input?: string
+  env?: Record<string, string | undefined>
+  timeoutMs?: number
+  maxOutputBytes?: number
+}
+
+export type SeatbeltExecResult = {
+  exitCode: number
+  signal: string | null
+  timedOut: boolean
+  durationMs: number
+  stdout: string
+  stderr: string
+  stdoutTruncated: boolean
+  stderrTruncated: boolean
+}
+
+export type ClaudeJsonSummary = {
+  sessionId: string | null
+  result: string | null
+  isError: boolean
+  totalCostUsd: number | null
+  durationMs: number | null
+  numTurns: number | null
+  usage: Record<string, unknown> | null
+  raw: Record<string, unknown>
+}
+
 export type WorktreeExecOptions = {
   input?: string
   env?: Record<string, string | undefined>
   timeoutMs?: number
   maxOutputBytes?: number
   maxDiffBytes?: number
+  sandbox?: boolean
+  seatbeltProfile?: string
+  seatbeltOptions?: Omit<SeatbeltProfileOptions, 'worktreePath' | 'gitWorktreeAdminDir'>
 }
 
 export type WorktreeExecResult = {
@@ -161,6 +206,10 @@ export type CliWorktreeDriverOptions = {
   env?: Record<string, string | undefined>
   worktreeParentDir?: string
   staticPrefix?: string
+  sandbox?: boolean
+  model?: string
+  resumeSessionId?: string
+  seatbeltOptions?: Omit<SeatbeltProfileOptions, 'worktreePath' | 'gitWorktreeAdminDir'>
 }
 
 export type DispatchExecutionDetail = {
@@ -178,6 +227,11 @@ export type DispatchExecutionDetail = {
   immutablePaths: string[]
   promptBytes: number
   staticPrefixSha256: string
+  sandboxed: boolean
+  model?: string
+  resumeSessionId?: string
+  seatbeltProfile?: string
+  claudeSummary?: ClaudeJsonSummary | null
   exec?: WorktreeExecResult
   immutableCheck?: ImmutableVerifyResult
   rolledBack: boolean
@@ -323,6 +377,15 @@ export function compileGlobPattern(rawPattern: string): RegExp {
   return new RegExp(regex)
 }
 
+const IGNORED_CACHE_DIRS = new Set([
+  '.git',
+  'node_modules',
+  '__pycache__',
+  '.pytest_cache',
+  '.mypy_cache',
+  '.ruff_cache',
+])
+
 function walkProtectedEntries(rootDir: string, matchers: readonly RegExp[]): Record<string, string> {
   const result: Record<string, string> = {}
   const resolvedRoot = existsSync(rootDir) ? realpathSync(rootDir) : resolve(rootDir)
@@ -338,7 +401,7 @@ function walkProtectedEntries(rootDir: string, matchers: readonly RegExp[]): Rec
       continue
     }
     for (const entry of entries) {
-      if (entry.name === '.git' || entry.name === 'node_modules') continue
+      if (IGNORED_CACHE_DIRS.has(entry.name)) continue
       const fullPath = join(dir, entry.name)
       const rel = normalizeRelPath(relative(resolvedRoot, fullPath))
       if (!rel) continue
@@ -484,6 +547,351 @@ function truncateUtf8(raw: string, maxBytes: number): { text: string; truncated:
   }
 }
 
+const SANDBOX_EXEC_PATH = '/usr/bin/sandbox-exec'
+
+export function isSandboxExecAvailable(): boolean {
+  return process.platform === 'darwin' && existsSync(SANDBOX_EXEC_PATH)
+}
+
+export function resolveClaudeModel(explicitModel?: string, env: NodeJS.ProcessEnv = process.env): string {
+  return explicitModel?.trim() || env.RSI_CLAUDE_MODEL?.trim() || DEFAULT_CLAUDE_MODEL
+}
+
+export function parseClaudeJsonOutput(stdout: string): ClaudeJsonSummary | null {
+  const trimmed = stdout.trim()
+  if (!trimmed) return null
+
+  const parseObj = (raw: string): Record<string, unknown> | null => {
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null
+    } catch {
+      return null
+    }
+  }
+
+  let candidate = parseObj(trimmed)
+  if (!candidate) {
+    const lines = trimmed.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const parsed = parseObj(lines[i])
+      if (parsed) {
+        candidate = parsed
+        break
+      }
+    }
+  }
+  if (!candidate) return null
+
+  const usageRaw = candidate.usage
+  const usage = usageRaw && typeof usageRaw === 'object' && !Array.isArray(usageRaw)
+    ? (usageRaw as Record<string, unknown>)
+    : null
+
+  return {
+    sessionId: typeof candidate.session_id === 'string' && candidate.session_id.trim() ? candidate.session_id.trim() : null,
+    result: typeof candidate.result === 'string' ? candidate.result : candidate.result !== undefined && candidate.result !== null ? JSON.stringify(candidate.result) : null,
+    isError: Boolean(candidate.is_error),
+    totalCostUsd: typeof candidate.total_cost_usd === 'number' && Number.isFinite(candidate.total_cost_usd) ? candidate.total_cost_usd : null,
+    durationMs: typeof candidate.duration_ms === 'number' && Number.isFinite(candidate.duration_ms) ? candidate.duration_ms : null,
+    numTurns: typeof candidate.num_turns === 'number' && Number.isFinite(candidate.num_turns) ? candidate.num_turns : null,
+    usage,
+    raw: candidate,
+  }
+}
+
+function escapeSeatbeltString(raw: string): string {
+  return String(raw ?? '')
+    .replace(/[\r\n\0]/g, '')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+}
+
+function expandPathVariants(rawPath: string): string[] {
+  const out: string[] = []
+  const resolved = resolve(rawPath)
+  out.push(resolved)
+  try {
+    if (existsSync(resolved)) {
+      const real = realpathSync(resolved)
+      if (!out.includes(real)) out.push(real)
+    }
+  } catch {
+    // Keep resolved path when realpath is unavailable
+  }
+  return out
+}
+
+export function resolveGitWorktreeAdminDir(worktreePath: string): string | null {
+  const dotGit = join(resolve(worktreePath), '.git')
+  if (!existsSync(dotGit)) return null
+  try {
+    if (!statSync(dotGit).isFile()) return null
+    const content = readFileSync(dotGit, 'utf8')
+    const m = /^gitdir:\s*(.+)$/im.exec(content)
+    if (!m) return null
+    const rawTarget = m[1].trim()
+    if (!rawTarget) return null
+    const resolvedTarget = isAbsolute(rawTarget) ? resolve(rawTarget) : resolve(worktreePath, rawTarget)
+    const normalized = resolvedTarget.replace(/\\/g, '/')
+    if (!normalized.includes('/.git/worktrees/') && !normalized.includes('/worktrees/')) {
+      return null
+    }
+    return existsSync(resolvedTarget) ? realpathSync(resolvedTarget) : resolvedTarget
+  } catch {
+    return null
+  }
+}
+
+function formatSeatbeltPathRule(pathValue: string, forceLiteral = false): string {
+  const escaped = escapeSeatbeltString(pathValue)
+  if (forceLiteral) return `(literal "${escaped}")`
+  try {
+    if (existsSync(pathValue) && statSync(pathValue).isFile()) {
+      return `(literal "${escaped}")`
+    }
+  } catch {
+    // Fall back to subpath
+  }
+  return `(subpath "${escaped}")`
+}
+
+export function buildSeatbeltProfile(options: SeatbeltProfileOptions): string {
+  const home = options.homeDir?.trim() ? resolve(options.homeDir.trim()) : homedir()
+  const homeVariants = expandPathVariants(home)
+  const allowTempDirs = options.allowTempDirs !== false
+
+  const writeRules: string[] = [
+    '(literal "/dev/null")',
+    '(literal "/dev/tty")',
+    '(literal "/dev/dtracehelper")',
+  ]
+  const seenWriteRules = new Set<string>(writeRules)
+  const addWriteRule = (rule: string): void => {
+    if (!seenWriteRules.has(rule)) {
+      seenWriteRules.add(rule)
+      writeRules.push(rule)
+    }
+  }
+
+  for (const wt of expandPathVariants(options.worktreePath)) {
+    addWriteRule(`(subpath "${escapeSeatbeltString(wt)}")`)
+  }
+
+  const adminDir = options.gitWorktreeAdminDir === undefined
+    ? resolveGitWorktreeAdminDir(options.worktreePath)
+    : options.gitWorktreeAdminDir
+  if (adminDir && adminDir.trim()) {
+    const normAdmin = adminDir.replace(/\\/g, '/')
+    if (normAdmin.includes('/.git/worktrees/') || normAdmin.includes('/worktrees/')) {
+      for (const variant of expandPathVariants(adminDir)) {
+        addWriteRule(`(subpath "${escapeSeatbeltString(variant)}")`)
+      }
+    }
+  }
+
+  if (allowTempDirs) {
+    for (const tmpPath of ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders']) {
+      addWriteRule(`(subpath "${escapeSeatbeltString(tmpPath)}")`)
+    }
+  }
+
+  const claudeSubdirs = [
+    '.claude/projects',
+    '.claude/debug',
+    '.claude/session-env',
+    '.claude/todos',
+    '.claude/statsig',
+    '.claude/file-history',
+  ]
+  for (const h of homeVariants) {
+    for (const sub of claudeSubdirs) {
+      addWriteRule(`(subpath "${escapeSeatbeltString(join(h, sub))}")`)
+    }
+    addWriteRule(`(literal "${escapeSeatbeltString(join(h, '.claude', '.claude.json'))}")`)
+    addWriteRule(`(literal "${escapeSeatbeltString(join(h, '.claude.json'))}")`)
+  }
+
+  for (const extra of options.extraWritePaths ?? []) {
+    if (!extra.trim()) continue
+    for (const variant of expandPathVariants(extra)) {
+      addWriteRule(formatSeatbeltPathRule(variant))
+    }
+  }
+
+  const readDenyRules: string[] = []
+  const seenReadDeny = new Set<string>()
+  const addReadDenyRule = (rule: string): void => {
+    if (!seenReadDeny.has(rule)) {
+      seenReadDeny.add(rule)
+      readDenyRules.push(rule)
+    }
+  }
+
+  const secretSubdirs = ['.ssh', '.aws', '.gnupg', '.kube']
+  const secretLiterals = ['.netrc', '.git-credentials']
+  for (const h of homeVariants) {
+    for (const sub of secretSubdirs) {
+      addReadDenyRule(`(subpath "${escapeSeatbeltString(join(h, sub))}")`)
+    }
+    for (const lit of secretLiterals) {
+      addReadDenyRule(`(literal "${escapeSeatbeltString(join(h, lit))}")`)
+    }
+  }
+
+  for (const extraDeny of options.extraReadDenyPaths ?? []) {
+    if (!extraDeny.trim()) continue
+    for (const variant of expandPathVariants(extraDeny)) {
+      addReadDenyRule(formatSeatbeltPathRule(variant))
+    }
+  }
+
+  return [
+    '(version 1)',
+    '(allow default)',
+    '(deny file-write*)',
+    '(allow file-write*',
+    ...writeRules.map(rule => `  ${rule}`),
+    ')',
+    '(deny file-read*',
+    ...readDenyRules.map(rule => `  ${rule}`),
+    ')',
+    '(deny network*)',
+    '(allow network* (local ip "localhost:*"))',
+    '(allow network-outbound (remote ip "localhost:*"))',
+    '(allow network-outbound (remote unix-socket))',
+  ].join('\n')
+}
+
+async function runBoundedProcess(
+  command: string,
+  args: readonly string[],
+  options: {
+    cwd: string
+    input?: string
+    env?: Record<string, string | undefined>
+    timeoutMs?: number
+    maxOutputBytes?: number
+  },
+): Promise<SeatbeltExecResult> {
+  const timeoutMs = Math.max(100, Math.floor(options.timeoutMs ?? DEFAULT_TIMEOUT_MS))
+  const maxOutputBytes = Math.max(256, Math.floor(options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES))
+  const startedAt = Date.now()
+
+  const mergedEnv: NodeJS.ProcessEnv = { ...process.env }
+  if (options.env) {
+    for (const [k, v] of Object.entries(options.env)) {
+      if (v === undefined) delete mergedEnv[k]
+      else mergedEnv[k] = v
+    }
+  }
+
+  const childResult = await new Promise<{
+    exitCode: number
+    signal: string | null
+    timedOut: boolean
+    stdout: string
+    stderr: string
+    stdoutTruncated: boolean
+    stderrTruncated: boolean
+  }>((resolvePromise, rejectPromise) => {
+    const child = spawn(command, [...args], {
+      cwd: options.cwd,
+      shell: false,
+      env: mergedEnv,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+
+    const stdoutChunks: Buffer[] = []
+    const stderrChunks: Buffer[] = []
+    let stdoutBytes = 0
+    let stderrBytes = 0
+    let stdoutTruncated = false
+    let stderrTruncated = false
+    let timedOut = false
+    let settled = false
+
+    const timer = setTimeout(() => {
+      timedOut = true
+      child.kill('SIGTERM')
+      setTimeout(() => {
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          // Process already exited
+        }
+      }, 1000).unref()
+    }, timeoutMs)
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      const next = appendBoundedChunk(stdoutChunks, stdoutBytes, chunk, maxOutputBytes)
+      stdoutBytes = next.bytes
+      if (next.truncated) stdoutTruncated = true
+    })
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      const next = appendBoundedChunk(stderrChunks, stderrBytes, chunk, maxOutputBytes)
+      stderrBytes = next.bytes
+      if (next.truncated) stderrTruncated = true
+    })
+
+    child.on('error', err => {
+      clearTimeout(timer)
+      if (settled) return
+      settled = true
+      rejectPromise(err)
+    })
+
+    child.on('close', (code, signal) => {
+      clearTimeout(timer)
+      if (settled) return
+      settled = true
+      resolvePromise({
+        exitCode: typeof code === 'number' ? code : signal ? 128 : 1,
+        signal: signal ? String(signal) : null,
+        timedOut,
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+        stdoutTruncated,
+        stderrTruncated,
+      })
+    })
+
+    child.stdin?.on('error', () => {
+      // Ignore EPIPE when child exits before consuming stdin
+    })
+    if (options.input !== undefined) {
+      child.stdin?.write(options.input, 'utf8')
+    }
+    child.stdin?.end()
+  })
+
+  return {
+    ...childResult,
+    durationMs: Date.now() - startedAt,
+  }
+}
+
+export async function execInSeatbelt(
+  profile: string,
+  cmd: string,
+  args: readonly string[] = [],
+  options: SeatbeltExecOptions = {},
+): Promise<SeatbeltExecResult> {
+  if (!isSandboxExecAvailable()) {
+    throw new Error('macOS /usr/bin/sandbox-exec is unavailable on this host')
+  }
+  return runBoundedProcess(SANDBOX_EXEC_PATH, ['-p', profile, cmd, ...args], {
+    cwd: options.cwd ?? process.cwd(),
+    input: options.input,
+    env: options.env,
+    timeoutMs: options.timeoutMs,
+    maxOutputBytes: options.maxOutputBytes,
+  })
+}
+
 export class WorktreeSandbox {
   readonly repoRoot: string
   readonly safeId: string
@@ -588,103 +996,37 @@ export class WorktreeSandbox {
     if (!this.#created) {
       throw new Error('WorktreeSandbox has not been created; call create() first')
     }
-    const timeoutMs = Math.max(100, Math.floor(options.timeoutMs ?? DEFAULT_TIMEOUT_MS))
-    const maxOutputBytes = Math.max(256, Math.floor(options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES))
     const maxDiffBytes = Math.max(256, Math.floor(options.maxDiffBytes ?? DEFAULT_MAX_DIFF_BYTES))
-    const startedAt = Date.now()
-
-    const mergedEnv: NodeJS.ProcessEnv = { ...process.env }
-    if (options.env) {
-      for (const [k, v] of Object.entries(options.env)) {
-        if (v === undefined) delete mergedEnv[k]
-        else mergedEnv[k] = v
-      }
-    }
-
-    const childResult = await new Promise<{
-      exitCode: number
-      signal: string | null
-      timedOut: boolean
-      stdout: string
-      stderr: string
-      stdoutTruncated: boolean
-      stderrTruncated: boolean
-    }>((resolvePromise, rejectPromise) => {
-      const child = spawn(command, [...args], {
-        cwd: this.worktreePath,
-        shell: false,
-        env: mergedEnv,
-        stdio: ['pipe', 'pipe', 'pipe'],
-      })
-
-      const stdoutChunks: Buffer[] = []
-      const stderrChunks: Buffer[] = []
-      let stdoutBytes = 0
-      let stderrBytes = 0
-      let stdoutTruncated = false
-      let stderrTruncated = false
-      let timedOut = false
-      let settled = false
-
-      const timer = setTimeout(() => {
-        timedOut = true
-        child.kill('SIGTERM')
-        setTimeout(() => {
-          try {
-            child.kill('SIGKILL')
-          } catch {
-            // Process already exited
-          }
-        }, 1000).unref()
-      }, timeoutMs)
-
-      child.stdout?.on('data', (chunk: Buffer) => {
-        const next = appendBoundedChunk(stdoutChunks, stdoutBytes, chunk, maxOutputBytes)
-        stdoutBytes = next.bytes
-        if (next.truncated) stdoutTruncated = true
-      })
-
-      child.stderr?.on('data', (chunk: Buffer) => {
-        const next = appendBoundedChunk(stderrChunks, stderrBytes, chunk, maxOutputBytes)
-        stderrBytes = next.bytes
-        if (next.truncated) stderrTruncated = true
-      })
-
-      child.on('error', err => {
-        clearTimeout(timer)
-        if (settled) return
-        settled = true
-        rejectPromise(err)
-      })
-
-      child.on('close', (code, signal) => {
-        clearTimeout(timer)
-        if (settled) return
-        settled = true
-        resolvePromise({
-          exitCode: typeof code === 'number' ? code : signal ? 128 : 1,
-          signal: signal ? String(signal) : null,
-          timedOut,
-          stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-          stderr: Buffer.concat(stderrChunks).toString('utf8'),
-          stdoutTruncated,
-          stderrTruncated,
+    const useSandbox = Boolean(options.sandbox) && isSandboxExecAvailable()
+    const childResult = useSandbox
+      ? await execInSeatbelt(
+          options.seatbeltProfile ??
+            buildSeatbeltProfile({
+              worktreePath: this.worktreePath,
+              gitWorktreeAdminDir: resolveGitWorktreeAdminDir(this.worktreePath),
+              ...options.seatbeltOptions,
+            }),
+          command,
+          args,
+          {
+            cwd: this.worktreePath,
+            input: options.input,
+            env: options.env,
+            timeoutMs: options.timeoutMs,
+            maxOutputBytes: options.maxOutputBytes,
+          },
+        )
+      : await runBoundedProcess(command, args, {
+          cwd: this.worktreePath,
+          input: options.input,
+          env: options.env,
+          timeoutMs: options.timeoutMs,
+          maxOutputBytes: options.maxOutputBytes,
         })
-      })
-
-      child.stdin?.on('error', () => {
-        // Ignore EPIPE when child exits before consuming stdin
-      })
-      if (options.input !== undefined) {
-        child.stdin?.write(options.input, 'utf8')
-      }
-      child.stdin?.end()
-    })
 
     const gitState = this.captureGitState(maxDiffBytes)
     return {
       ...childResult,
-      durationMs: Date.now() - startedAt,
       ...gitState,
     }
   }
@@ -803,13 +1145,36 @@ export class CliWorktreeDriver implements ExecutionDriver {
     binary: string
     args: string[]
     promptTransport: PromptTransport
+    model?: string
+    resumeSessionId?: string
   } {
     const preset = DRIVER_ADAPTER_PRESETS[this.adapter]
     const binary = this.#options.binary?.trim() || preset.binary
-    const rawArgs = this.#options.args ? [...this.#options.args] : [...preset.defaultArgs]
+    const model = this.adapter === 'claude' ? resolveClaudeModel(this.#options.model) : this.#options.model?.trim() || undefined
+    const resumeSessionId = this.#options.resumeSessionId?.trim() || undefined
+
+    let rawArgs: string[]
+    if (this.#options.args) {
+      rawArgs = [...this.#options.args]
+    } else if (this.adapter === 'claude') {
+      rawArgs = ['-p', '--model', model!, '--output-format', 'json', '--permission-mode', 'acceptEdits']
+    } else {
+      rawArgs = [...preset.defaultArgs]
+    }
+
+    if (this.adapter === 'claude' && resumeSessionId && !rawArgs.includes('--resume')) {
+      rawArgs.push('--resume', resumeSessionId)
+    }
+
     const promptTransport = this.#options.promptTransport ?? preset.promptTransport
     const args = rawArgs.map(arg => (promptFilePath ? arg.replace(/\{promptFile\}/g, promptFilePath) : arg))
-    return { binary, args, promptTransport }
+    return {
+      binary,
+      args,
+      promptTransport,
+      ...(model ? { model } : {}),
+      ...(resumeSessionId ? { resumeSessionId } : {}),
+    }
   }
 
   #buildPrompt(packet: TaskPacket, record: DispatchRecord, immutablePaths: readonly string[]): {
@@ -868,6 +1233,8 @@ export class CliWorktreeDriver implements ExecutionDriver {
     const handleId = `drv-${randomUUID().slice(0, 12)}`
     const guard = new ImmutableLockGuard({ immutablePaths: this.#options.immutablePaths })
     const builtPrompt = this.#buildPrompt(packet, record, guard.immutablePaths)
+    const sandboxAvailable = isSandboxExecAvailable()
+    const useSandbox = this.#options.sandbox !== undefined ? Boolean(this.#options.sandbox) && sandboxAvailable : sandboxAvailable
 
     if (this.#options.dryRun) {
       const safeId = sanitizeWorktreeId(`${packet.taskId}-${record.dispatchId}`)
@@ -883,6 +1250,13 @@ export class CliWorktreeDriver implements ExecutionDriver {
       } catch {
         // Keep requested baseSha in dry-run if repo/ref cannot be resolved
       }
+      const seatbeltProfile = useSandbox
+        ? buildSeatbeltProfile({
+            worktreePath: virtualWorktreePath,
+            gitWorktreeAdminDir: null,
+            ...this.#options.seatbeltOptions,
+          })
+        : undefined
       const detail: DispatchExecutionDetail = {
         handleId,
         dispatchId: record.dispatchId,
@@ -898,6 +1272,10 @@ export class CliWorktreeDriver implements ExecutionDriver {
         immutablePaths: [...guard.immutablePaths],
         promptBytes: builtPrompt.promptBytes,
         staticPrefixSha256: builtPrompt.staticPrefixSha256,
+        sandboxed: useSandbox,
+        ...(inv.model ? { model: inv.model } : {}),
+        ...(inv.resumeSessionId ? { resumeSessionId: inv.resumeSessionId } : {}),
+        ...(seatbeltProfile ? { seatbeltProfile } : {}),
         rolledBack: false,
         accepted: true,
       }
@@ -924,11 +1302,20 @@ export class CliWorktreeDriver implements ExecutionDriver {
 
     const inv = this.#resolveInvocation(promptFilePath)
     let created = false
+    let seatbeltProfile: string | undefined
     try {
       sandbox.create()
       created = true
       this.#activeSandboxes.set(handleId, sandbox)
       guard.snapshot(sandbox.worktreePath)
+
+      if (useSandbox) {
+        seatbeltProfile = buildSeatbeltProfile({
+          worktreePath: sandbox.worktreePath,
+          gitWorktreeAdminDir: resolveGitWorktreeAdminDir(sandbox.worktreePath),
+          ...this.#options.seatbeltOptions,
+        })
+      }
 
       const extraEnv: Record<string, string | undefined> = {
         ...this.#options.env,
@@ -948,8 +1335,12 @@ export class CliWorktreeDriver implements ExecutionDriver {
         timeoutMs: this.#options.timeoutMs,
         maxOutputBytes: this.#options.maxOutputBytes,
         maxDiffBytes: this.#options.maxDiffBytes,
+        sandbox: useSandbox,
+        seatbeltProfile,
+        seatbeltOptions: this.#options.seatbeltOptions,
       })
 
+      const claudeSummary = this.adapter === 'claude' ? parseClaudeJsonOutput(execResult.stdout) : undefined
       const immutableCheck = guard.verify(sandbox.worktreePath, sandbox)
       if (!immutableCheck.ok) {
         this.#activeSandboxes.delete(handleId)
@@ -970,6 +1361,11 @@ export class CliWorktreeDriver implements ExecutionDriver {
           immutablePaths: [...guard.immutablePaths],
           promptBytes: builtPrompt.promptBytes,
           staticPrefixSha256: builtPrompt.staticPrefixSha256,
+          sandboxed: useSandbox,
+          ...(inv.model ? { model: inv.model } : {}),
+          ...(inv.resumeSessionId ? { resumeSessionId: inv.resumeSessionId } : {}),
+          ...(seatbeltProfile ? { seatbeltProfile } : {}),
+          ...(claudeSummary !== undefined ? { claudeSummary } : {}),
           exec: execResult,
           immutableCheck,
           rolledBack: immutableCheck.rolledBack,
@@ -981,7 +1377,7 @@ export class CliWorktreeDriver implements ExecutionDriver {
         return { accepted: false, handleId, error }
       }
 
-      const failed = execResult.timedOut || execResult.exitCode !== 0
+      const failed = execResult.timedOut || execResult.exitCode !== 0 || Boolean(claudeSummary?.isError)
       let rolledBack = false
       if (failed && !this.#options.keepWorktree) {
         sandbox.rollback()
@@ -993,7 +1389,9 @@ export class CliWorktreeDriver implements ExecutionDriver {
         ? `driver_timeout: ${inv.binary} timed out after ${execResult.durationMs}ms`
         : execResult.exitCode !== 0
           ? `driver_exit_${execResult.exitCode}: ${execResult.stderr.trim() || inv.binary + ' exited with non-zero status'}`
-          : undefined
+          : claudeSummary?.isError
+            ? `claude_error: ${claudeSummary.result || 'Claude reported is_error=true'}`
+            : undefined
 
       const detail: DispatchExecutionDetail = {
         handleId,
@@ -1010,6 +1408,11 @@ export class CliWorktreeDriver implements ExecutionDriver {
         immutablePaths: [...guard.immutablePaths],
         promptBytes: builtPrompt.promptBytes,
         staticPrefixSha256: builtPrompt.staticPrefixSha256,
+        sandboxed: useSandbox,
+        ...(inv.model ? { model: inv.model } : {}),
+        ...(inv.resumeSessionId ? { resumeSessionId: inv.resumeSessionId } : {}),
+        ...(seatbeltProfile ? { seatbeltProfile } : {}),
+        ...(claudeSummary !== undefined ? { claudeSummary } : {}),
         exec: execResult,
         immutableCheck,
         rolledBack,
@@ -1050,6 +1453,10 @@ export class CliWorktreeDriver implements ExecutionDriver {
         immutablePaths: [...guard.immutablePaths],
         promptBytes: builtPrompt.promptBytes,
         staticPrefixSha256: builtPrompt.staticPrefixSha256,
+        sandboxed: useSandbox,
+        ...(inv.model ? { model: inv.model } : {}),
+        ...(inv.resumeSessionId ? { resumeSessionId: inv.resumeSessionId } : {}),
+        ...(seatbeltProfile ? { seatbeltProfile } : {}),
         rolledBack,
         accepted: false,
         error: message,
@@ -1383,6 +1790,10 @@ async function runCli(): Promise<void> {
       interval: { type: 'string' },
       'run-at-load': { type: 'boolean', default: false },
       'prompt-transport': { type: 'string' },
+      model: { type: 'string' },
+      resume: { type: 'string' },
+      'no-sandbox': { type: 'boolean', default: false },
+      sandbox: { type: 'boolean' },
     },
   })
 
@@ -1435,6 +1846,7 @@ async function runCli(): Promise<void> {
     const promptTransport: PromptTransport | undefined =
       promptTransportRaw === 'file' ? 'file' : promptTransportRaw === 'stdin' ? 'stdin' : undefined
     const timeoutMs = values['timeout-ms'] ? Number(values['timeout-ms']) : undefined
+    const sandboxFlag = values['no-sandbox'] ? false : values.sandbox
 
     const driver = new CliWorktreeDriver({
       adapter: adapterRaw,
@@ -1444,6 +1856,9 @@ async function runCli(): Promise<void> {
       ...(immutablePaths ? { immutablePaths } : {}),
       dryRun: Boolean(values['dry-run']),
       keepWorktree: Boolean(values['keep-worktree']),
+      ...(sandboxFlag !== undefined ? { sandbox: sandboxFlag } : {}),
+      ...(values.model?.trim() ? { model: values.model.trim() } : {}),
+      ...(values.resume?.trim() ? { resumeSessionId: values.resume.trim() } : {}),
       ...(typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {}),
     })
 

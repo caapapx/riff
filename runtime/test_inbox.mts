@@ -367,3 +367,89 @@ test('watch-web HTTP API round-trip (/api/inbox, /api/inbox/decide), SSE inbox e
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('ApprovalInbox migrates legacy DBs and handles listUnconsumedDecisions + idempotent markConsumed', () => {
+  const dir = makeTempDir('rsi-inbox-migrate-')
+  const dbPath = join(dir, 'legacy-inbox.sqlite3')
+  try {
+    // Create a Phase A legacy table without the 8 Phase B2 metadata/consumption columns
+    const legacy = new DatabaseSync(dbPath)
+    legacy.exec(`
+      CREATE TABLE inbox_cards (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        repo TEXT NOT NULL DEFAULT '',
+        candidate_sha TEXT NOT NULL DEFAULT '',
+        diff_excerpt TEXT NOT NULL DEFAULT '',
+        metrics_json TEXT NOT NULL DEFAULT '',
+        evidence_paths_json TEXT NOT NULL DEFAULT '[]',
+        task_id TEXT NOT NULL DEFAULT '',
+        dispatch_id TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending',
+        annotation TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        decided_at TEXT,
+        wakeup_message_json TEXT
+      );
+    `)
+    legacy
+      .prepare(
+        `INSERT INTO inbox_cards (id, kind, title, status, created_at, decided_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run('legacy-1', 'diff', 'Legacy decided card', 'approved', '2026-12-09T10:00:00Z', '2026-12-09T10:05:00Z')
+    legacy.close()
+
+    const inbox = new ApprovalInbox(dbPath)
+    const c2 = inbox.add({
+      id: 'meta-2',
+      kind: 'ratchet_candidate',
+      title: 'Card with execution metadata',
+      worktreePath: '/tmp/wt-meta-2',
+      branchName: 'rsi/task-meta-2',
+      adapter: 'claude',
+      model: 'spark/spark-x2.6',
+      sessionId: 'sess-xyz',
+      parentCardId: 'legacy-1',
+    })
+    assert.equal(c2.worktreePath, '/tmp/wt-meta-2')
+    assert.equal(c2.branchName, 'rsi/task-meta-2')
+    assert.equal(c2.adapter, 'claude')
+    assert.equal(c2.model, 'spark/spark-x2.6')
+    assert.equal(c2.sessionId, 'sess-xyz')
+    assert.equal(c2.parentCardId, 'legacy-1')
+    assert.equal(c2.consumedAt, null)
+
+    // Only legacy-1 is decided and unconsumed (meta-2 is still pending)
+    const unconsumed1 = inbox.listUnconsumedDecisions()
+    assert.equal(unconsumed1.length, 1)
+    assert.equal(unconsumed1[0].id, 'legacy-1')
+
+    inbox.decide('meta-2', { decision: 'rework', annotation: 'Fix edge case', decidedAt: '2026-12-10T01:00:00Z' })
+    const unconsumed2 = inbox.listUnconsumedDecisions()
+    assert.deepEqual(
+      unconsumed2.map(c => c.id),
+      ['legacy-1', 'meta-2'],
+    )
+
+    const consumed1 = inbox.markConsumed('legacy-1', { action: 'committed', branch: 'rsi/legacy-1' }, '2026-12-10T02:00:00Z')
+    assert.equal(consumed1.consumedAt, '2026-12-10T02:00:00Z')
+    assert.equal(JSON.parse(consumed1.consumedReceiptJson).action, 'committed')
+
+    // Idempotent second call must preserve the original consumedAt and receipt
+    const consumedAgain = inbox.markConsumed('legacy-1', { action: 'should-not-overwrite' }, '2026-12-10T09:99:99Z')
+    assert.equal(consumedAgain.consumedAt, '2026-12-10T02:00:00Z')
+    assert.equal(JSON.parse(consumedAgain.consumedReceiptJson).action, 'committed')
+
+    const unconsumed3 = inbox.listUnconsumedDecisions()
+    assert.deepEqual(
+      unconsumed3.map(c => c.id),
+      ['meta-2'],
+    )
+    inbox.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
