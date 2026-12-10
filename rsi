@@ -19,7 +19,7 @@ def run(args):
     if args.command == 'lock':
         return lock()
     if args.command == 'install':
-        return install(args.target, args.apply, args.migrate_legacy, host=args.host)
+        return install(args.target, args.apply, args.migrate_legacy, host=args.host, init_rules=args.init_rules)
     if args.command == 'package':
         return package(args.host, args.output)
     if args.command == 'review-metrics':
@@ -76,6 +76,7 @@ def main():
     installer.add_argument('--apply', action='store_true')
     installer.add_argument('--migrate-legacy', action='store_true', help='archive known legacy entry points')
     installer.add_argument('--host', choices=('neutral', 'antigravity', 'claude', 'codex', 'kimi'), default='neutral', help='project host-adapted reviewer definition')
+    installer.add_argument('--init-rules', action='store_true', help='initialize AGENTS.md and PROJECT.md if absent in target repo')
     artifact = sub.add_parser('package', help='build a local harness plugin directory')
     artifact.add_argument('--host', choices=('claude', 'codex'), required=True)
     artifact.add_argument('--output', required=True)

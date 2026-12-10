@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -7,17 +8,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SKILLS = ('rsi', 'rsi-assess', 'rsi-dispatch', 'rsi-eval', 'rsi-handover', 'rsi-merge-int',
-          'rsi-next', 'rsi-retro', 'rsi-review', 'rsi-review-sha', 'rsi-tick', 'rsi-weigh')
+          'rsi-next', 'rsi-retro', 'rsi-review', 'rsi-review-sha', 'rsi-tick', 'rsi-weigh',
+          'damn', 'eval-ultra', 'agentic-ui')
+COMPANION_SKILLS = ('damn', 'eval-ultra', 'agentic-ui')
+FILES = tuple(json.loads((ROOT / 'integration/release-files.json').read_text(encoding='utf-8')))
 PROJECTION = (
-    *(f'.agents/skills/{name}/SKILL.md' for name in SKILLS),
+    *(f'.agents/skills/{name}/SKILL.md' for name in SKILLS if name not in COMPANION_SKILLS),
     '.agents/skills/rsi/references/policy.md',
     '.agents/skills/rsi-review/references/reviewer.md',
+    *(path for path in FILES if any(path.startswith(f'.agents/skills/{name}/') for name in COMPANION_SKILLS)),
     *(f'.claude/commands/{name}.md' for name in SKILLS),
     '.agents/agents/rsi-reviewer.md',
     '.claude/agents/rsi-reviewer.md',
     '.codex/agents/rsi-reviewer.toml',
 )
-FILES = tuple(json.loads((ROOT / 'integration/release-files.json').read_text(encoding='utf-8')))
 LOCK = '.rsi/lock.json'
 LAUNCHER = 'scripts/RSI/RSI.py'
 STUB = (b"#!/usr/bin/env bash\nprintf '%s\\n' 'Superagent/bot lane retired. See docs/RSI/README.md. "
@@ -96,7 +100,7 @@ def _load_host_compile():
         return mod
 
 
-def install(target, apply=False, migrate_legacy=False, host='neutral'):
+def install(target, apply=False, migrate_legacy=False, host='neutral', init_rules=False):
     target = Path(target).resolve(strict=True)
     if target != project_root(target):
         raise ValueError('target must be a Git worktree root')
@@ -144,11 +148,22 @@ def install(target, apply=False, migrate_legacy=False, host='neutral'):
             if not path.exists() or path.read_bytes() != payload:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(payload)
+            src = ROOT / ('integration/launch.py' if name == LAUNCHER else name)
+            if src.is_file() and os.access(src, os.X_OK):
+                path.chmod(0o755)
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         lock_path.write_text(json.dumps(pin, indent=2, sort_keys=True) + '\n')
+    initialized_rules = []
+    if init_rules:
+        for dest_name, src_name in (('AGENTS.md', 'AGENTS.md'), ('PROJECT.md', 'templates/PROJECT.md')):
+            dest_path = destination(target, dest_name)
+            if not dest_path.exists():
+                initialized_rules.append(dest_name)
+                if apply:
+                    dest_path.write_bytes((ROOT / src_name).read_bytes())
     return {'applied': apply, 'bundle_sha256': pin['bundle_sha256'], 'files': [*plan, LOCK],
             'retired_entries': [row[0] for row in retire], 'replaced_legacy_entries': replacements,
-            'needs_migration': needs_migration}
+            'needs_migration': needs_migration, 'initialized_rules': initialized_rules}
 
 
 def package(host, output):

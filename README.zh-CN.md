@@ -19,11 +19,11 @@
 
 ## 快速开始
 
-先预览将写入目标仓库的受管文件，再应用安装：
+先预览将写入目标仓库的受管文件与内置技能（`rsi*`、`damn`、`eval-ultra`、`agentic-ui`），再应用安装（全新项目可加 `--init-rules` 自动初始化 `AGENTS.md` 与 `PROJECT.md`，不会覆盖已有文件）：
 
 ```bash
 ./rsi install --target /path/to/project
-./rsi install --target /path/to/project --apply
+./rsi install --target /path/to/project --apply --init-rules
 ```
 
 把一句话编译成待办，调好控制旋钮，启动外环：
@@ -51,7 +51,7 @@
 2. **模型观测，代码判决。** 构建、单测、held-out 与 diff 干净度等硬指标，配合结构化观测分，由确定性规则表与一票否决项做最终裁决。
 3. **把品味留给人来拍板。** 把 `branching_k` 调到 `2` 以上时，系统会在多个 worktree 并行生成差异化方案；通过硬检查的候选会做成并排对比卡片送进 `inbox`，你的选择会自动沉淀为项目品味记忆。
 4. **旁路观测，零上下文税。** `./rsi watch` 从外部读取宿主日志、`.git` 与 SQLite，缺失证据的门禁保持 `unverifiable`，绝不伪造绿灯。
-5. **宿主中立。** 12 个 Agent Skill 存放在 [`.agents/skills/`](.agents/skills/)，可投影至 Claude Code、Codex 与 Kimi Code；目标项目只保留一份 `.rsi/lock.json`，启动前逐文件核验 SHA-256。
+5. **宿主中立、开箱完整。** 内置 15 个 Agent Skill（12 个 `rsi*` 工作流 + `damn` 深度调研 + `eval-ultra` 门禁验收 + `agentic-ui` UI 品味规范）存放在 [`.agents/skills/`](.agents/skills/)，可投影至 Claude Code、Codex 与 Kimi Code；`damn` 的外网检索按需读取用户自身环境变量（`EXA_API_KEY`、`TAVILY_API_KEY`、`BRAVE_API_KEY`、`FIRECRAWL_API_KEY`）。
 
 <details>
 <summary><strong>全部命令</strong></summary>

@@ -19,11 +19,11 @@ No cloud service. Zero runtime npm dependencies. Just Node.js 24+, Python 3.10+,
 
 ## Quick Start
 
-Install the locked entry points into a target repository (preview first, then apply):
+Install the locked entry points and bundled skills (`rsi*`, `damn`, `eval-ultra`, `agentic-ui`) into a target repository (add `--init-rules` for new repos to scaffold `AGENTS.md` and `PROJECT.md` without overwriting existing ones):
 
 ```bash
 ./rsi install --target /path/to/project
-./rsi install --target /path/to/project --apply
+./rsi install --target /path/to/project --apply --init-rules
 ```
 
 Turn a raw idea into a backlog, set your control dials, and start the loop:
@@ -51,7 +51,7 @@ Watch the run from outside the agent's context window:
 2. **Code makes the verdict.** Hard metrics (build, tests, held-out gates, clean diff scope) combine with structured observations under deterministic veto rules. Models observe; code decides.
 3. **Human taste where it counts.** Set `branching_k > 1` to explore multiple worktree variations in parallel. Survivors land in `inbox` as side-by-side picks, and your choice feeds back into project taste memory.
 4. **Zero context tax.** `./rsi watch` tails host transcripts, `.git`, and SQLite out-of-band. Unknown gates stay `unverifiable`.
-5. **Host-neutral.** Twelve Agent Skills live in [`.agents/skills/`](.agents/skills/) and project onto Claude Code, Codex, and Kimi Code. Target repos pin a single `.rsi/lock.json` and verify every file's SHA-256 before execution.
+5. **Host-neutral.** Fifteen bundled Agent Skills (`12 rsi*` workflow skills, `damn` research, `eval-ultra` gates, and `agentic-ui` visual taste) live in [`.agents/skills/`](.agents/skills/) and project onto Claude Code, Codex, and Kimi Code. External research adapters in `damn` read optional keys from your shell environment (`EXA_API_KEY`, `TAVILY_API_KEY`, `BRAVE_API_KEY`, `FIRECRAWL_API_KEY`).
 
 <details>
 <summary><strong>All commands</strong></summary>

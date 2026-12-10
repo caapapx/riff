@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Check an acceptance contract or explain the next verification step."""
+import argparse
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+import json
+
+from evidence_gate import evaluate, frozen_policy, receipt_ref
+from gate_inputs import identifier
+
+
+def collect(args, root, contract_path, pack, previous=(), frozen=None):
+    contract, cases, adapters, policy = frozen_policy(root, contract_path, pack)
+    if frozen is not None and policy != frozen:
+        raise ValueError('run policy changed; restore its original inputs or start a new run')
+    refs = {(r['case'], r['attempt']): r for r in previous}
+    new = []
+    for path in args.receipt:
+        ref = receipt_ref(root, path, policy, contract['subject'], cases, adapters)
+        key = ref['case'], ref['attempt']
+        if key in refs:
+            if refs[key]['sha256'] != ref['sha256']:
+                raise ValueError('conflicting receipt for ' + '/'.join(key))
+            continue
+        refs[key] = ref
+        new.append(ref)
+    results = evaluate(root, cases, adapters, policy, [refs[k] for k in sorted(refs)])
+    met = all(r['status'] == 'MET' for r in results)
+    return {'schema': 'eval-ultra-gate/v1', 'status': 'MET' if met else 'HOLD', 'run': args.run,
+            'subject': contract['subject'], 'evaluator': contract['evaluator'], 'policy_sha256': policy, 'cases': results}, new
+
+
+def gate(args):
+    root = Path(args.root).resolve()
+    if not args.run:
+        if args.db or not args.contract:
+            raise ValueError('supply --contract for a one-shot check; --db requires --run')
+        return collect(args, root, args.contract, args.pack_dir or 'evals')[0]
+    from run_store import default_path, open_store, previous, record
+    identifier(args.run, 'run')
+    write = args.command == 'gate'
+    db = Path(args.db) if args.db else default_path()
+    if write and not args.contract and not db.exists():
+        raise ValueError('a new run requires --contract')
+    with open_store(db, write) as conn:
+        old, refs = previous(conn, args.run)
+        if not old and (not args.contract or not write):
+            raise ValueError('unknown run; create it with gate --run and --contract')
+        if old and old['root'] != str(root):
+            raise ValueError('run belongs to another project root')
+        path = args.contract or old['contract']
+        pack = args.pack_dir or (old['pack'] if old else 'evals')
+        if old and (old['contract'], old['pack']) != (path, pack):
+            raise ValueError('contract or pack location differs from frozen run')
+        report, new = collect(args, root, path, pack, refs, old['policy'] if old else None)
+        if write:
+            record(conn, args.run, root, path, pack, report['policy_sha256'], not old, new)
+        return report
+
+
+def display(report, explain):
+    print(f"{report['status']}  {report['subject']}  policy {report['policy_sha256']}")
+    for row in report['cases']:
+        print(f"{row['case']}  {row['status']}  {row['achieved'] or '—'} / {row['required']}  {row['endpoint']}")
+        for r in row['evidence']:
+            role = 'shadow ' if r['shadow'] else ''
+            print(f"  {role}{r['attempt']}  {r['adapter']}  {r['side_effect']}  {r['reason']}  {r['path']}")
+        if explain:
+            step = row['next']
+            print(f"  {step['method']}  {step['why']}  {' '.join(step['adapters'])}")
+            if step.get('operations'):
+                print('  Operation IDs: ' + ', '.join(step['operations']))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    for name, help_text in [('gate', 'Check evidence; optionally retain receipt references'), ('next', 'Explain the remaining evidence and matching adapters')]:
+        cmd = commands.add_parser(name, help=help_text)
+        cmd.add_argument('--root', default='.', help='Project containing the inputs')
+        cmd.add_argument('--pack-dir', help='Project-relative profile directory (default evals)')
+        cmd.add_argument('--contract', help='Project-relative endpoint contract JSON')
+        cmd.add_argument('--receipt', action='append', default=[], help='Project-relative receipt JSON (repeatable)')
+        cmd.add_argument('--run', help='Local run identifier; freezes the contract and adapter policy')
+        cmd.add_argument('--db', help='State file for a named run')
+        cmd.add_argument('--json', action='store_true', help='Print full structured results')
+        cmd.add_argument('--explain', action='store_true', help='Show why each next step was selected')
+    args = parser.parse_args()
+    try:
+        report = gate(args)
+    except (ValueError, OSError) as exc:
+        report = {'status': 'ERROR', 'error': str(exc)}
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    elif 'error' in report:
+        print(report['error'], file=sys.stderr)
+    else:
+        display(report, args.explain or args.command == 'next')
+    return {'MET': 0, 'HOLD': 1, 'ERROR': 2}[report['status']]
+
+
+if __name__ == '__main__':
+    sys.exit(main())
