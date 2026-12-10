@@ -1,18 +1,32 @@
-# rsi
+<p align="center">
+  <img src="assets/logo.svg" alt="riff logo" width="96" height="96" />
+</p>
 
-[English](README.md) | 简体中文
+<h1 align="center">riff</h1>
+
+<p align="center">
+  <em>在爵士乐里，<strong>riff</strong> 是一段反复出现、在每一小节中不断变奏演进的核心乐句。<br/>抓着一句极简灵感、一张原型图或一个对标仓库，在确定性棘轮里一轮轮变奏、择优、自演化。</em>
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> | 简体中文
+</p>
+
+---
 
 大多数“AI Agent 框架”里，98% 的内容都是在给框架的其他部分打补丁。你装 400 个 npm 包，接一个云控制台，用 YAML DAG 去编排 JSON prompt，最后在 agent 自己的上下文窗口里问它“你自己的测试过了吗”。剧透：它一定说过了。
 
-**rsi** 是一个可移植的递归自我改进（Recursive Self-Improvement）测试台。运行时零 npm 依赖。需要 Python 3.10+、Node.js 24+、Git、SQLite 和 macOS Seatbelt。没有 SaaS，没有云端控制面，没有框架锁定。
+**riff** 是一个可移植的递归自我改进（RSI, Recursive Self-Improvement）测试台。运行时零 npm 依赖。需要 Python 3.10+、Node.js 24+、Git、SQLite 和 macOS Seatbelt。没有 SaaS，没有云端控制面，没有框架锁定。
 
-赌注很简单：软件交付是一个搜索与验证问题，而不是 prompt 诗学问题。把 agent 放进隔离的 git worktree，把验证器锁死使它无法作弊，用确定性的 dev/held-out 卡点做棘轮，只保留真正通过的，其余全部回滚，并从旁路观测整个过程——这样观测 agent 本身既不消耗它的上下文，也不会把它变成演员。
+赌注很简单：软件交付是一个持续变奏与择优验证的问题，而不是 prompt 诗学问题。丢进来一段原始乐句——一句话、一张原型草图，或一个对标仓库；把 agent 放进隔离的 git worktree，把验证器锁死使它无法作弊，用确定性的 dev/held-out 卡点做棘轮，只保留真正通过的变奏，其余全部回滚，并从旁路观测整个过程——这样观测 agent 本身既不消耗它的上下文，也不会把它变成演员。
+
+*（仓库名已更新为 `riff`；为保持下游项目锁兼容，当前 CLI 入口与锁定清单仍沿用 `./rsi` 与 `.rsi/lock.json`。）*
 
 * * *
 
 ## 架构
 
-`rsi` 的所有部分都沿一条硬线切分：**测试台是可移植、内容寻址的；契约、权限和密钥留在你的项目里。**
+`riff` 的所有部分都沿一条硬线切分：**测试台是可移植、内容寻址的；契约、权限和密钥留在你的项目里。**
 
 ```mermaid
 flowchart TB

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="riff logo">
+  <rect width="256" height="256" rx="48" fill="#0B0C0E"/>
+  <g>
+    <polygon points="64,192 84,192 84,163 89,159 89,112 69,112 69,140 64,144" fill="#F4F3EE"/>
+    <polygon points="99,176 119,176 119,147 124,143 124,96 104,96 104,124 99,128" fill="#F4F3EE"/>
+    <polygon points="134,160 154,160 154,131 159,127 159,80 139,80 139,108 134,112" fill="#F4F3EE"/>
+    <polygon points="169,144 189,144 189,115 194,111 194,64 174,64 174,92 169,96" fill="#E5A93C"/>
+  </g>
+</svg>

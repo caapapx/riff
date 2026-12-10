@@ -1,18 +1,32 @@
-# rsi
+<p align="center">
+  <img src="assets/logo.svg" alt="riff logo" width="96" height="96" />
+</p>
 
-English | [简体中文](README.zh-CN.md)
+<h1 align="center">riff</h1>
+
+<p align="center">
+  <em>In jazz, a <strong>riff</strong> is a short, repeating motif that mutates and evolves every bar.<br/>To riff on an idea is to take one raw line—a prompt, a sketch, a repo—and evolve it through a deterministic ratchet.</em>
+</p>
+
+<p align="center">
+  English | <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+---
 
 Most "AI agent frameworks" are 98% workarounds for other parts of the framework. You install 400 npm packages, wire up a cloud dashboard, write YAML DAGs to orchestrate JSON prompts, and then ask the agent inside its own context window whether its own tests passed. Spoiler: it says yes.
 
-**rsi** is a portable Recursive Self-Improvement harness. Zero runtime npm dependencies. Python 3.10+, Node.js 24+, Git, SQLite, and macOS Seatbelt. No SaaS, no cloud control plane, no framework lock-in.
+**riff** is a portable Recursive Self-Improvement (RSI) harness. Zero runtime npm dependencies. Python 3.10+, Node.js 24+, Git, SQLite, and macOS Seatbelt. No SaaS, no cloud control plane, no framework lock-in.
 
-The bet is simple: software delivery is a search and verification problem, not a prompt-poetry problem. Put the agent in an isolated git worktree, lock the verifier so it cannot cheat, ratchet on deterministic dev/held-out gates, keep what actually passes, revert everything else, and watch the whole thing out-of-band so observing the agent doesn't burn its context or turn it into a performer.
+The bet is simple: software delivery is an iterative variation-and-selection problem, not a prompt-poetry problem. Feed in a raw motif—one sentence, a prototype, or a reference repo. Put the agent in an isolated git worktree, lock the verifier so it cannot cheat, ratchet every variation against deterministic dev/held-out gates, keep what actually passes, revert everything else, and watch the whole session out-of-band so observing the agent doesn't burn its context or turn it into a performer.
+
+*(The repository is `riff`; the locked CLI entrypoint and project manifest remain `./rsi` and `.rsi/lock.json` for backward compatibility.)*
 
 * * *
 
 ## Architecture
 
-Everything in `rsi` is split along one hard line: **the harness is portable and content-addressed; contracts, permissions, and secrets stay in your project.**
+Everything in `riff` is split along one hard line: **the harness is portable and content-addressed; contracts, permissions, and secrets stay in your project.**
 
 ```mermaid
 flowchart TB
