@@ -24,6 +24,7 @@
   ".agents/agents/rsi-reviewer.md",
   ".claude/agents/rsi-reviewer.md",
   ".codex/agents/rsi-reviewer.toml",
+  "LICENSE",
   "README.md",
   "README.zh-CN.md",
   "rsi",
